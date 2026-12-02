@@ -282,7 +282,7 @@ namespace PopcornFXBillboarder
 		FShaderResourceViewRHIRef	m_LiveParticleCount;
 		FUnorderedAccessViewRHIRef	m_DrawIndirectArgsBuffer;
 		uint32						m_DrawIndirectArgsOffset = 0;
-		bool						m_IsCapsule;
+		uint32						m_IndexCountPerInstance = 0;
 	};
 
 	class	FCopySizeBufferCS : public FGlobalShader
@@ -450,6 +450,117 @@ namespace PopcornFXBillboarder
 		static void	ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters &Parameters, FShaderCompilerEnvironment &OutEnvironment);
 
 		void		Dispatch(FRHICommandList &RHICmdList, TShaderMapRef<FMeshMatricesCS> shaderMapRef, const FParameters& params, const u32 particleCount);
+	};
+
+	//----------------------------------------------------------------------------
+	//
+	//	GPU ribbon sort keys
+	//
+	//----------------------------------------------------------------------------
+
+	class	FRibbonSortKeysCS : public FGlobalShader
+	{
+		DECLARE_GLOBAL_SHADER(FRibbonSortKeysCS);
+		SHADER_USE_PARAMETER_STRUCT(FRibbonSortKeysCS, FGlobalShader);
+
+		BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+			SHADER_PARAMETER(uint32, SelfIDOffset)
+			SHADER_PARAMETER(uint32, ParentIDOffset)
+			SHADER_PARAMETER(uint32, EnabledOffset)
+			SHADER_PARAMETER(uint32, ParticleCount)
+			SHADER_PARAMETER_SRV(ByteAddressBuffer, SimDataBuffer)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint>, SortedIndicesBuffer)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint2>, SortKeysBuffer)
+		END_SHADER_PARAMETER_STRUCT()
+
+	public:
+		typedef FGlobalShader	Super;
+
+		static bool			ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+		static void			ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+		void			Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FRibbonSortKeysCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount);
+	};
+
+	//----------------------------------------------------------------------------
+	//
+	//	GPU up sweep sorting algorithm
+	//
+	//----------------------------------------------------------------------------
+
+	class	FUpSweepCS : public FGlobalShader
+	{
+		DECLARE_GLOBAL_SHADER(FUpSweepCS);
+		SHADER_USE_PARAMETER_STRUCT(FUpSweepCS, FGlobalShader);
+
+		BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+			SHADER_PARAMETER_SRV(StructuredBuffer<uint2>, InKeys)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint>, OutCounts)
+			SHADER_PARAMETER(uint32, CurrentBit)
+		END_SHADER_PARAMETER_STRUCT()
+
+	public:
+		typedef FGlobalShader	Super;
+
+		static bool			ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+		static void			ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+		void			Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FUpSweepCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount);
+	};
+
+	//----------------------------------------------------------------------------
+	//
+	//	GPU prefix sum sorting algorithm
+	//
+	//----------------------------------------------------------------------------
+
+	class	FPrefixSumCS : public FGlobalShader
+	{
+		DECLARE_GLOBAL_SHADER(FPrefixSumCS);
+		SHADER_USE_PARAMETER_STRUCT(FPrefixSumCS, FGlobalShader);
+
+		BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint>, InOutCounts)
+			SHADER_PARAMETER(uint32, CurrentBit)
+			SHADER_PARAMETER(uint32, GroupCount)
+		END_SHADER_PARAMETER_STRUCT()
+
+	public:
+		typedef FGlobalShader	Super;
+
+		static bool			ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+		static void			ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+		void			Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FPrefixSumCS> shaderMapRef, const FParameters& params);
+	};
+
+	//----------------------------------------------------------------------------
+	//
+	//	GPU down sweep sorting algorithm
+	//
+	//----------------------------------------------------------------------------
+
+	class	FDownSweepCS : public FGlobalShader
+	{
+		DECLARE_GLOBAL_SHADER(FDownSweepCS);
+		SHADER_USE_PARAMETER_STRUCT(FDownSweepCS, FGlobalShader);
+
+		BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+			SHADER_PARAMETER_SRV(StructuredBuffer<uint>, InCounts)
+			SHADER_PARAMETER_SRV(StructuredBuffer<uint2>, InKeys)
+			SHADER_PARAMETER_SRV(StructuredBuffer<uint>, InIndirection)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint2>, OutKeys)
+			SHADER_PARAMETER_UAV(RWStructuredBuffer<uint>, OutIndirection)
+			SHADER_PARAMETER(uint32, CurrentBit)
+		END_SHADER_PARAMETER_STRUCT()
+
+	public:
+		typedef FGlobalShader	Super;
+
+		static bool			ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
+		static void			ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+		void			Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FDownSweepCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount);
 	};
 
 	//----------------------------------------------------------------------------

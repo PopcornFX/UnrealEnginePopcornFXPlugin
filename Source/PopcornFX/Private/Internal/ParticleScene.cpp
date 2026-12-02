@@ -307,7 +307,7 @@ bool	CParticleScene::InternalSetup(const UPopcornFXSceneComponent *sceneComp)
 
 	// Hook the simulation dispatch filtering callback.
 	// This is what allows us to forbid certain layers from being run on the GPU
-	// Here, we don't support the light, ribbon, and sound renderers in GPU sims,
+	// Here, we don't support the light, triangle and sound renderers in GPU sims,
 	// so this callback makes layers fallback on the CPU whenever they have any of those.
 	m_ParticleMediumCollection->SetSimDispatchFallbackOnCPUCallback(PopcornFX::CParticleMediumCollection::CbSimDispatchFallbackOnCPU(&_SimDispatchFallbackOnCPU));
 
@@ -332,7 +332,6 @@ bool	CParticleScene::_SimDispatchFallbackOnCPU(const PopcornFX::CParticleDescrip
 #if (PK_HAS_GPU != 0)
 	if (!decl.m_LightRenderers.Empty() ||
 		!decl.m_SoundRenderers.Empty() ||
-		!decl.m_RibbonRenderers.Empty() ||
 		!decl.m_TriangleRenderers.Empty())
 	{
 		return true;

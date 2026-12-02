@@ -269,7 +269,7 @@ public:
 		if (m_TrackResourceD3D12 != null)
 		{
 			context.m_Heap.BindTextureShaderResourceView(context.m_Device, m_TrackResourceD3D12, context.m_Location, m_TrackResourceD3D12->GetDesc().Format, D3D12_SRV_DIMENSION_TEXTURE2D);
-			context.m_Heap.KeepResourceReference(m_TrackResourceD3D12);
+			context.m_Heap.KeepResourceReference(m_TrackResourceD3D12, context.m_Location);
 		}
 	}
 #endif

@@ -1,0 +1,292 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+#include "/Engine/Public/Platform.ush"
+
+/*=============================================================================
+PopcornFXUpSweepComputeShader.usf: gpu sorting algorithm
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+
+#define RADIX_BITS 4
+#define RADIX_DIGITS (1 << (RADIX_BITS))
+#define CONFLICT_FREE_INDEX(a) ((a) + ((a) >> 4))
+
+StructuredBuffer<uint> InCounts;
+StructuredBuffer<uint2> InKeys;
+StructuredBuffer<uint> InIndirection;
+RWStructuredBuffer<uint2> OutKeys;
+RWStructuredBuffer<uint> OutIndirection;
+
+uint CurrentBit;
+
+groupshared uint tempSharedMem[CONFLICT_FREE_INDEX(THREADGROUP_SIZE * NUM_KEY_PER_THREAD * 2)];
+
+groupshared uint groupOffsets[16];
+groupshared uint localDigitOffsets[16];
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void	DownSweep(uint3 Gid : SV_GroupId, uint3 Tid : SV_GroupThreadId, uint3 DTid : SV_DispatchThreadId)
+{
+    const uint localThreadID = Tid.x;
+	const uint	groupID = Gid.x;
+
+	const uint	currentBit = CurrentBit * RADIX_BITS;
+	const uint	blocki = groupID * THREADGROUP_SIZE * NUM_KEY_PER_THREAD + localThreadID;
+
+
+	// local key values.
+	uint2	keys[NUM_KEY_PER_THREAD];
+
+	// Sorted order of keys
+	uint	ranks[NUM_KEY_PER_THREAD];
+
+	// The thread block will load the tile items in contiguous blocks of THREADGROUP_SIZE_X. The contiguous load accross all threads will allow load coalescing for all the block.
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+        const uint2 fullKey = InKeys[blocki + item * THREADGROUP_SIZE];
+		tempSharedMem[(localThreadID + item * THREADGROUP_SIZE)] = fullKey.x;
+		tempSharedMem[(localThreadID + item * THREADGROUP_SIZE) + THREADGROUP_SIZE * NUM_KEY_PER_THREAD] = fullKey.y;
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Transfer the keys in local memory in item order, each thread holding consecutive keys. For example the thread 0 will hold keys 0->(NUM_KEY_PER_THREAD-1), the thread 1 will hold keys (NUM_KEY_PER_THREAD)->(NUM_KEY_PER_THREAD*2-1), etc.
+	// Having the original order locally in each thread is necessary to keep the sorter stable (keep original order for same value keys).
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		keys[item] = uint2(tempSharedMem[(localThreadID * NUM_KEY_PER_THREAD + item)], tempSharedMem[(localThreadID * NUM_KEY_PER_THREAD + item) + THREADGROUP_SIZE * NUM_KEY_PER_THREAD]);
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Initialize shared memory value to compute block counts.
+	{
+		const uint	ai = localThreadID * RADIX_DIGITS;
+
+		[unroll]
+		for (uint k = 0; k < RADIX_DIGITS; ++k)
+		{
+			tempSharedMem[CONFLICT_FREE_INDEX(ai + k)] = 0; // init to zero. Find a better way.
+		}
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// compute local counts
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		const uint2	fullKey = keys[item];
+		const uint	keyBits = ((currentBit < 32 ? fullKey.y : fullKey.x) >> (currentBit % 32)) & (RADIX_DIGITS - 1);
+	
+		// Here we offset key ranks based on local digit count prefix (The count of local keys with the same digit before this key/the local order of same digit keys).
+		ranks[item] = tempSharedMem[CONFLICT_FREE_INDEX(localThreadID * RADIX_DIGITS + keyBits)];
+		tempSharedMem[CONFLICT_FREE_INDEX(localThreadID * RADIX_DIGITS + keyBits)] += 1;
+	}
+
+	// block bins inclusive prefix sum
+	{
+		uint		stride = 1;
+
+		// Number of threads we can use for each digit bin. For RADIX_DIGITS = 16, with a naive implementation each thread would compute the 16 bins of his histogram, but since we only compute the sum of some histograms for the reduce we use the threads of unused histograms to compute the sum of active bins.
+		// For example if we used all the threads (d = THREADGROUP_SIZE_X), the numBinsPerThread would be 16 and each thread would make the sum for each of the 16 digits of its hist. But if d = THREADGROUP_SIZE_X / 2, half of the threads are unused.
+		// So we use them to compute the 8 highest digits of the active thread bins, so the numBinsPerThreads = 8 and the numThreadsPerBins = 2 since each bins will have 2 threads to compute the 16 sums.
+		// When d < THREADGROUP_SIZE_X / 16, we only compute the sum of 1/16 of the histograms, we can use 16 threads per histogram, each thread computing the sum of its assigned digit bin.
+		[unroll]
+		for (uint d = THREADGROUP_SIZE / 2; d > 0; d /= 2)
+		{
+            const uint	numBinsPerThread = max((uint)(1), d * RADIX_DIGITS / THREADGROUP_SIZE);
+			const uint	numThreadsPerHist = RADIX_DIGITS / numBinsPerThread;
+
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID < d * RADIX_DIGITS)
+			{
+				const uint	localLane = localThreadID / (numThreadsPerHist);
+				const uint	localOffset = localThreadID & (numThreadsPerHist - 1);
+				const uint	ai = ((localLane * 2 + 1) * stride - 1) * RADIX_DIGITS;
+				const uint	bi = ((localLane * 2 + 2) * stride - 1) * RADIX_DIGITS;
+
+				for (uint k = 0; k < numBinsPerThread; ++k)
+				{
+					tempSharedMem[CONFLICT_FREE_INDEX(bi + localOffset + k * numThreadsPerHist)] += tempSharedMem[CONFLICT_FREE_INDEX(ai + localOffset + k * numThreadsPerHist)];
+				}
+			}
+			stride *= 2;
+		}
+
+		[unroll]
+		for (uint d = 1; d < THREADGROUP_SIZE; d *= 2)
+		{
+			const uint	numBinsPerThread = max((uint)(1), d * RADIX_DIGITS / THREADGROUP_SIZE);
+			const uint	numThreadsPerHist = RADIX_DIGITS / numBinsPerThread;
+			stride /= 2;
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID > (numThreadsPerHist - 1) && localThreadID < d * RADIX_DIGITS)
+			{
+				const uint	localLane = localThreadID / (numThreadsPerHist);
+				const uint	localOffset = localThreadID & (numThreadsPerHist - 1);
+				const uint	ai = ((localLane * 2 + 0) * stride - 1) * RADIX_DIGITS;
+				const uint	bi = ((localLane * 2 + 1) * stride - 1) * RADIX_DIGITS;
+
+				for (uint k = 0; k < numBinsPerThread; ++k)
+				{
+					tempSharedMem[CONFLICT_FREE_INDEX(bi + localOffset + k * numThreadsPerHist)] += tempSharedMem[CONFLICT_FREE_INDEX(ai + localOffset + k * numThreadsPerHist)];
+				}
+			}
+		}
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// local digit offsets prefix sum
+	{
+		// Load the inclusive bin counts (stored in the last thread bins), which is the sum of all local histograms.
+		if (localThreadID < RADIX_DIGITS)
+		{
+			localDigitOffsets[localThreadID] = tempSharedMem[CONFLICT_FREE_INDEX((THREADGROUP_SIZE - 1) * RADIX_DIGITS + localThreadID)];
+		}
+
+		// Excusive prefix sum of the bins. (we compute the relative offset of each digit in the block)
+		uint		stride = 1;
+		
+		[unroll]
+		for (uint d = RADIX_DIGITS / 2; d > 0; d /= 2)
+		{
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID < d)
+			{
+				const uint	ai = ((localThreadID * 2 + 1) * stride - 1);
+				const uint	bi = ((localThreadID * 2 + 2) * stride - 1);
+
+				localDigitOffsets[bi] += localDigitOffsets[ai];
+			}
+			stride *= 2;
+		}
+
+        GroupMemoryBarrierWithGroupSync();
+
+		if (localThreadID == 0)
+		{
+			localDigitOffsets[RADIX_DIGITS - 1] = 0;
+		}
+
+		[unroll]
+		for (uint d = 1; d < RADIX_DIGITS; d *= 2)
+		{
+			stride /= 2;
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID < d)
+			{
+				const uint		ai = (localThreadID * 2 + 1) * stride - 1;
+				const uint		bi = (localThreadID * 2 + 2) * stride - 1;
+				const uint		t = localDigitOffsets[ai];
+				localDigitOffsets[ai] = localDigitOffsets[bi];
+				localDigitOffsets[bi] += t;
+			}
+		}
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Load the groupOffset. We substract the local digit offsets since they are already accounted for in the groupOffsets so we don't want to add them twice in the final offset.
+	if (localThreadID < RADIX_DIGITS)
+	{
+        groupOffsets[localThreadID] = InCounts.Load((groupID * RADIX_DIGITS + localThreadID)) - localDigitOffsets[localThreadID];
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// ranking keys based on their bin prefix sum and their digit offset
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		const uint2	fullKey = keys[item];
+		const uint	keyBits = ((currentBit < 32 ? fullKey.y : fullKey.x) >> (currentBit % 32)) & (RADIX_DIGITS - 1);
+
+		// We offset the key by their digit block offset to have their position in the block
+		uint		localOffset = localDigitOffsets[keyBits];
+		// And we add the exclusive prefix sum of the digit bin
+		if (localThreadID != 0)
+			localOffset += tempSharedMem[CONFLICT_FREE_INDEX(((localThreadID - 1) * RADIX_DIGITS) + keyBits)];
+		
+		ranks[item] += localOffset;
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Key scattering
+
+	// reordering keys in shared mem.
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		tempSharedMem[ranks[item]] = keys[item].x;
+		tempSharedMem[ranks[item] + THREADGROUP_SIZE * NUM_KEY_PER_THREAD] = keys[item].y;
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	uint	localGroupOffsets[NUM_KEY_PER_THREAD];
+
+	// writing keys in global memory in contiguous blocks.
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		const uint2	fullKey = uint2(tempSharedMem[(localThreadID + item * THREADGROUP_SIZE)], tempSharedMem[(localThreadID + item * THREADGROUP_SIZE) + THREADGROUP_SIZE * NUM_KEY_PER_THREAD]);
+		const uint	keyBits = ((currentBit < 32 ? fullKey.y : fullKey.x) >> (currentBit % 32)) & (RADIX_DIGITS - 1);
+		const uint	groupOffset = groupOffsets[keyBits];
+		// Storing groupOffset in local memory to be able to load and store values without needing keyBits
+		localGroupOffsets[item] = groupOffset;
+
+		const uint	finalOffset = localThreadID + item * THREADGROUP_SIZE + groupOffset;
+
+        OutKeys[finalOffset] = fullKey;
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Value scattering
+
+	uint	values[NUM_KEY_PER_THREAD];
+
+	// reading values from global mem in contiguous blocks.
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+        const uint inValues = InIndirection[blocki + item * THREADGROUP_SIZE];
+		tempSharedMem[localThreadID + item * THREADGROUP_SIZE] = inValues;
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// Storing them in local mem in original order
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		values[item] = tempSharedMem[localThreadID * NUM_KEY_PER_THREAD + item];
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// reordering values
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		tempSharedMem[ranks[item]] = values[item];
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	// writing values to global mem in contiguous blocks
+	[unroll]
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+		const uint	inValues = tempSharedMem[localThreadID + item * THREADGROUP_SIZE];
+		const uint	finalOffset = localThreadID + item * THREADGROUP_SIZE + localGroupOffsets[item];
+        OutIndirection[finalOffset] = inValues;
+    }
+}

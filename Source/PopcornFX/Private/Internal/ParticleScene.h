@@ -60,7 +60,6 @@ class	CParticleMediumCollection;
 class	CParticleDescriptor;
 class	CParticleUpdateManager_Auto;
 class	CParticleSpatialStorageManager_Auto;
-struct	SSimDispatchHint;
 namespace Drawers
 {
 	class	CScene;

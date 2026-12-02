@@ -1,0 +1,89 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+#pragma once
+
+#include "Runtime/Launch/Resources/Version.h"
+
+#include "PopcornFXMinimal.h"
+#include "PopcornFXBuffer.h"
+
+#include "RenderResource.h"
+#include "VertexFactory.h"
+
+#include "PopcornFXHelper.h"
+
+class UMaterialInterface;
+
+//----------------------------------------------------------------------------
+
+// Vertex shader uniforms
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FPopcornFXGPURibbonVSUniforms, POPCORNFX_API)
+	SHADER_PARAMETER(int32, ParticleCount)
+	SHADER_PARAMETER(int32, HasSecondUVSet)
+	SHADER_PARAMETER(int32, InPositionsOffset)
+	SHADER_PARAMETER(int32, InEnabledOffset)
+	SHADER_PARAMETER(int32, InWidthOffset)
+	SHADER_PARAMETER(int32, InParentIDsOffset)
+	SHADER_PARAMETER(int32, InSelfIDsOffset)
+	SHADER_PARAMETER(int32, InAxis0sOffset)
+	SHADER_PARAMETER(int32, InTextureIDsOffset)
+	SHADER_PARAMETER(int32, InColorsOffset)
+	SHADER_PARAMETER(int32, InEmissiveColorsOffset3)
+	SHADER_PARAMETER(int32, InEmissiveColorsOffset4)
+	SHADER_PARAMETER(int32, InVelocityOffset)
+	SHADER_PARAMETER(int32, InAlphaCursorsOffset)
+	SHADER_PARAMETER(int32, InCustomTextureUOffset)
+	SHADER_PARAMETER(int32, InDynamicParameter1sOffset)
+	SHADER_PARAMETER(int32, InDynamicParameter2sOffset)
+	SHADER_PARAMETER(int32, InDynamicParameter3sOffset)
+	SHADER_PARAMETER(int32, DrawRequestID)
+	SHADER_PARAMETER(uint32, AtlasRectCount)
+	SHADER_PARAMETER(uint32, BasicTransforms)
+	SHADER_PARAMETER(FVector4f, DrawRequest)
+	SHADER_PARAMETER(float, InstRandom)
+	SHADER_PARAMETER_SRV(Buffer<uint>, InSortedIndices)
+	SHADER_PARAMETER_SRV(Buffer<float4>, AtlasBuffer)
+END_GLOBAL_SHADER_PARAMETER_STRUCT()
+
+typedef TUniformBufferRef<FPopcornFXGPURibbonVSUniforms> FPopcornFXGPURibbonVSUniformsRef;
+
+//----------------------------------------------------------------------------
+
+class	FPopcornFXGPURibbonVertexFactory : public FVertexFactory
+{
+	DECLARE_VERTEX_FACTORY_TYPE(FPopcornFXGPURibbonVertexFactory);
+
+public:
+	FPopcornFXGPURibbonVertexFactory(ERHIFeatureLevel::Type InFeatureLevel);
+	~FPopcornFXGPURibbonVertexFactory();
+
+	FPopcornFXVertexBufferView		m_InSimData;
+
+	static bool			PlatformIsSupported(EShaderPlatform platform);
+
+	static bool			ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
+
+	static void			ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+
+	static bool			IsCompatible(UMaterialInterface* material);
+
+	/** FRenderResource interface */
+	virtual void							InitRHI(FRHICommandListBase& RHICmdList) override;
+
+	/** Does the vertex factory supports tesselation shaders */
+	static bool								SupportsTessellationShaders() { return false; }
+
+	/** Volumetric fog */
+	virtual bool							RendersPrimitivesAsCameraFacingSprites() const override { return true; }
+
+	FRHIUniformBuffer* GetVSUniformBuffer() { return m_VSUniformBuffer; }
+	FRHIUniformBuffer* GetGPURibbonVSUniformBuffer() { return m_GPURibbonVSUniformBuffer; }
+
+public:
+	FUniformBufferRHIRef		m_VSUniformBuffer;
+	FUniformBufferRHIRef		m_GPURibbonVSUniformBuffer;
+	FVertexBuffer*				m_VertexBuffer;
+};

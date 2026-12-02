@@ -1,0 +1,309 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+/*=============================================================================
+	PopcornFXGPURibbonVertexFactory.ush: PopcornFX Vertex factory shader code (Vertex billboarded Ribbons)
+=============================================================================*/
+
+#include "/Engine/Public/Platform.ush"
+#include "/Engine/Private/VertexFactoryCommon.ush"
+
+#include "PopcornFXGPURibbon.ush"
+
+//----------------------------------------------------------------------------
+// VS Inputs
+//----------------------------------------------------------------------------
+
+struct FVertexFactoryInput
+{
+    float2 TexCoord : ATTRIBUTE0;
+    uint VertexId : SV_VertexID;
+    uint InstanceId : SV_InstanceID;
+};
+
+//----------------------------------------------------------------------------
+// VS to PS
+//----------------------------------------------------------------------------
+
+struct FVertexFactoryInterpolantsVSToPS
+{
+    nointerpolation float4 Color : TEXCOORD0;
+    nointerpolation float4 EmissiveColor : TEXCOORD1;
+    float4 TexCoords : TEXCOORD2;
+    float3 Normal : TEXCOORD3;
+    float4 Tangent : TEXCOORD4;
+
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	nointerpolation float4	DynamicParameter					: PARTICLE_DYNAMIC_PARAM0;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	nointerpolation float4	DynamicParameter1					: PARTICLE_DYNAMIC_PARAM1;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	nointerpolation float4	DynamicParameter2					: PARTICLE_DYNAMIC_PARAM2;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	nointerpolation float4	DynamicParameter3					: PARTICLE_DYNAMIC_PARAM3;
+#endif
+
+#if NEEDS_PARTICLE_RANDOM
+	nointerpolation float	ParticleRandom						: PARTICLE_RANDOM;
+#endif
+
+#if INSTANCED_STEREO
+	nointerpolation uint	EyeIndex							: PACKED_EYE_INDEX;
+#endif // (INSTANCED_STEREO)
+};
+
+//----------------------------------------------------------------------------
+//	Get intermediates (GPU Ribbon Billboarding)
+//----------------------------------------------------------------------------
+
+// Construct the vertex factory intermediates
+FVertexFactoryIntermediates GetVertexFactoryIntermediates(FVertexFactoryInput Input)
+{
+    FVertexFactoryIntermediates Intermediates;
+
+    uint particleId = GetInstanceId(Input.InstanceId); // Necessary for VR Instanced Stereo rendering (returns Input.InstanceId / 2)
+    PopcornFXGPURibbon(particleId, Input.TexCoord, Intermediates);
+
+    Intermediates.SceneData = VF_GPUSCENE_GET_INTERMEDIATES(Input);
+
+    return Intermediates;
+}
+
+//----------------------------------------------------------------------------
+//	Get material vertex params
+//----------------------------------------------------------------------------
+
+FMaterialVertexParameters GetMaterialVertexParameters(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, float3 WorldPosition, float3x3 TangentToLocal, bool bIsPreviousFrame = false)
+{
+    FMaterialVertexParameters VertexParameters = MakeInitializedMaterialVertexParameters();
+
+#if NUM_MATERIAL_TEXCOORDS_VERTEX
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 1
+		VertexParameters.TexCoords[0] = Intermediates.VertexTexCoords.xy;
+#if NUM_MATERIAL_TEXCOORDS_VERTEX >= 2
+			if (PopcornFXGPURibbonVSUniforms.HasSecondUVSet)
+				VertexParameters.TexCoords[1] = Intermediates.VertexTexCoords.zw;
+			else
+				VertexParameters.TexCoords[1] = Intermediates.VertexTexCoords.xy;
+#endif // >= 2
+#endif // >= 1
+
+#if NUM_MATERIAL_TEXCOORDS_VERTEX > 3
+		UNROLL
+		for(int CoordinateIndex = 2; CoordinateIndex < NUM_MATERIAL_TEXCOORDS_VERTEX; CoordinateIndex++)
+		{
+			VertexParameters.TexCoords[CoordinateIndex] = Intermediates.VertexTexCoords.xy;
+		}
+#endif	// > 3
+#endif // NUM_MATERIAL_TEXCOORDS_VERTEX
+
+    VertexParameters.SceneData = Intermediates.SceneData;
+    VertexParameters.WorldPosition = WorldPosition;
+    VertexParameters.VertexColor = Intermediates.ParticleEmissiveColor;
+    VertexParameters.TangentToWorld = mul(TangentToLocal, GetLocalToWorld3x3());
+
+	//VertexParameters.Particle.MacroUV = ; TODO
+    VertexParameters.Particle.Color = Intermediates.ParticleColor;
+    VertexParameters.Particle.MotionBlurFade = 1.0f; // TODO
+
+    VertexParameters.PreSkinnedPosition = Intermediates.ParticleWorldPosition.xyz;
+    VertexParameters.PreSkinnedNormal = TangentToLocal[2].xyz;
+    VertexParameters.PrevFrameLocalToWorld = GetPrimitiveDataFromUniformBuffer().PreviousLocalToWorld;
+
+#if (DYNAMIC_PARAMETERS_MASK != 0)
+    VertexParameters.Particle.DynamicParameterValidMask = PopcornFXUniforms.DynamicParameterMask;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	VertexParameters.Particle.DynamicParameter = Intermediates.DynamicParameter;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	VertexParameters.Particle.DynamicParameter1 = Intermediates.DynamicParameter1;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	VertexParameters.Particle.DynamicParameter2 = Intermediates.DynamicParameter2;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	VertexParameters.Particle.DynamicParameter3 = Intermediates.DynamicParameter3;
+#endif
+
+#if NEEDS_PARTICLE_RANDOM
+	VertexParameters.Particle.Random = Intermediates.Random;
+#else
+    VertexParameters.Particle.Random = 0.0f;
+#endif
+
+#if USE_PARTICLE_SUBUVS
+	VertexParameters.Particle.SubUVCoords[0] = Intermediates.VertexTexCoords.xy;
+	VertexParameters.Particle.SubUVCoords[1] = Intermediates.VertexTexCoords.zw;
+#endif
+
+    return VertexParameters;
+}
+
+//----------------------------------------------------------------------------
+//	Get interpolants
+//----------------------------------------------------------------------------
+
+FVertexFactoryInterpolantsVSToPS VertexFactoryGetInterpolantsVSToPS(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, FMaterialVertexParameters VertexParameters)
+{
+    FVertexFactoryInterpolantsVSToPS Interpolants = (FVertexFactoryInterpolantsVSToPS) 0;
+
+    Interpolants.TexCoords = Intermediates.VertexTexCoords;
+    Interpolants.Color = Intermediates.ParticleColor;
+    Interpolants.EmissiveColor = Intermediates.ParticleEmissiveColor;
+
+    Interpolants.Normal = Intermediates.VertexWorldNormal;
+    Interpolants.Tangent = Intermediates.VertexWorldTangent;
+
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	Interpolants.DynamicParameter = Intermediates.DynamicParameter;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	Interpolants.DynamicParameter1 = Intermediates.DynamicParameter1;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	Interpolants.DynamicParameter2 = Intermediates.DynamicParameter2;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	Interpolants.DynamicParameter3 = Intermediates.DynamicParameter3;
+#endif
+
+#if INSTANCED_STEREO
+	Interpolants.EyeIndex = 0;
+#endif
+
+#if NEEDS_PARTICLE_RANDOM
+	Interpolants.ParticleRandom = Intermediates.Random;
+#endif
+
+    return Interpolants;
+}
+
+//----------------------------------------------------------------------------
+//	Get material fragment shader parameters
+//----------------------------------------------------------------------------
+
+FMaterialPixelParameters GetMaterialPixelParameters(FVertexFactoryInterpolantsVSToPS Interpolants, float4 PixelPosition)
+{
+	// GetMaterialPixelParameters is responsible for fully initializing the result
+    FMaterialPixelParameters PixelParameters = MakeInitializedMaterialPixelParameters();
+
+#if NUM_TEX_COORD_INTERPOLATORS
+#if NUM_TEX_COORD_INTERPOLATORS >= 1
+		PixelParameters.TexCoords[0] = Interpolants.TexCoords.xy;
+#if NUM_TEX_COORD_INTERPOLATORS >= 2
+			PixelParameters.TexCoords[1] = Interpolants.TexCoords.zw;
+#endif	// >= 2
+#endif	// >= 1
+
+#if NUM_TEX_COORD_INTERPOLATORS > 3
+		UNROLL
+		for(int CoordinateIndex = 2; CoordinateIndex < NUM_TEX_COORD_INTERPOLATORS; CoordinateIndex++)
+		{
+			PixelParameters.TexCoords[CoordinateIndex] = Interpolants.TexCoords.xy;
+		}
+#endif	// > 3
+#endif	//NUM_TEX_COORD_INTERPOLATORS
+
+    PixelParameters.VertexColor = Interpolants.EmissiveColor;
+    PixelParameters.UnMirrored = 1;
+    PixelParameters.TwoSidedSign = 1;
+
+	//PixelParameters.Particle.MacroUV = ; TODO
+    PixelParameters.Particle.MotionBlurFade = 1.0f;
+
+#if NEEDS_PARTICLE_COLOR
+	PixelParameters.Particle.Color = Interpolants.Color;
+#endif
+
+#if NEEDS_PARTICLE_RANDOM
+	PixelParameters.Particle.Random = Interpolants.ParticleRandom;
+#else
+    PixelParameters.Particle.Random = 0.0f;
+#endif
+
+#if (DYNAMIC_PARAMETERS_MASK != 0)
+    PixelParameters.Particle.DynamicParameterValidMask = PopcornFXUniforms.DynamicParameterMask;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	PixelParameters.Particle.DynamicParameter = Interpolants.DynamicParameter;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	PixelParameters.Particle.DynamicParameter1 = Interpolants.DynamicParameter1;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	PixelParameters.Particle.DynamicParameter2 = Interpolants.DynamicParameter2;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	PixelParameters.Particle.DynamicParameter3 = Interpolants.DynamicParameter3;
+#endif
+
+	{
+        float3 normal = Interpolants.Normal;
+        float3 tangent = Interpolants.Tangent.xyz;
+        float3 binormal = normalize(cross(normal, tangent));
+        tangent = cross(binormal, normal);
+
+        PixelParameters.TangentToWorld[0] = tangent;
+        PixelParameters.TangentToWorld[1] = binormal;
+        PixelParameters.TangentToWorld[2] = normal;
+    }
+
+    return PixelParameters;
+}
+
+//----------------------------------------------------------------------------
+//
+//----------------------------------------------------------------------------
+
+float4 VertexFactoryGetWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+    return float4(Intermediates.VertexWorldPosition, 1);
+}
+
+float4 VertexFactoryGetRasterizedWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, float4 TranslatedWorldPosition)
+{
+    return TranslatedWorldPosition;
+}
+
+// since 4.12
+float3 VertexFactoryGetPositionForVertexLighting(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates, float3 TranslatedWorldPosition)
+{
+    return TranslatedWorldPosition;
+}
+
+//----------------------------------------------------------------------------
+//
+//----------------------------------------------------------------------------
+
+float3x3 VertexFactoryGetTangentToLocal(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+    return Intermediates.TangentToLocal;
+}
+
+float4 VertexFactoryGetPreviousWorldPosition(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+    return float4(Intermediates.VertexPrevWorldPosition, 1.f);
+}
+
+float4 VertexFactoryGetTranslatedPrimitiveVolumeBounds(FVertexFactoryInterpolantsVSToPS Interpolants)
+{
+    return 0;
+}
+
+uint VertexFactoryGetPrimitiveId(FVertexFactoryInterpolantsVSToPS Interpolants)
+{
+    return 0;
+}
+
+float3 VertexFactoryGetWorldNormal(FVertexFactoryInput Input, FVertexFactoryIntermediates Intermediates)
+{
+    return Intermediates.VertexWorldNormal;
+}
+
+#include "/Engine/Private/VertexFactoryDefaultInterface.ush"

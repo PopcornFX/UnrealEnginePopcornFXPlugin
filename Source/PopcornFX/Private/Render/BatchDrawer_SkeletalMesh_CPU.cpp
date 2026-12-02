@@ -19,6 +19,7 @@
 #include "Assets/PopcornFXRendererMaterial.h"
 #include "Render/PopcornFXSkeletalMeshVertexFactory.h"
 #include "Render/PopcornFXVertexFactoryCommon.h"
+#include "ProfilingDebugging/RealtimeGPUProfiler.h"
 #include "PopcornFXStats.h"
 #include "PopcornFXPlugin.h"
 
@@ -188,8 +189,7 @@ bool	CBatchDrawer_SkeletalMesh_CPUBB::_IsAdditionalInputSupported(const PopcornF
 	}
 	else if (type == PopcornFX::BaseType_Float)
 	{
-		if (fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_Cursor() ||
-			fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_AlphaRemapCursor())
+		if (fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_Cursor())
 			outStreamOffsetType = StreamOffset_AlphaCursors;
 		else if (fieldName == PopcornFX::BasicRendererProperties::SID_Atlas_TextureID())
 			outStreamOffsetType = StreamOffset_TextureIDs;

@@ -82,7 +82,7 @@ struct	FVertexFactoryIntermediates
 //----------------------------------------------------------------------------
 
 // LeftHanded:
-#define		myCross(a, b)	cross(b, a)
+#define		crossLH(a, b)	cross(b, a)
 
 //----------------------------------------------------------------------------
 // Draw request data
@@ -115,13 +115,13 @@ struct	FVertexFactoryIntermediates
 
 float3	PopcornFXSideAxisFromNrmUp(float3 nrm, float3 upAxis)
 {
-	float3	sideAxis = myCross(nrm, upAxis);
+	float3	sideAxis = crossLH(nrm, upAxis);
 	if (dot(sideAxis, sideAxis) > NORMALIZER_EPSILON)
 		sideAxis = normalize(sideAxis);
 	else
 	{
 		const float3	v = float3(-nrm.y, nrm.x + 0.01f, 0.0f);
-		sideAxis = normalize(myCross(nrm, v));
+		sideAxis = normalize(crossLH(nrm, v));
 	}
 	return sideAxis;
 }
@@ -195,7 +195,7 @@ void	PopcornFXGPUBillboard(uint instanceID, float2 texCoords, out FVertexFactory
 
 	const float2	cornerCoords = texCoords;
 
-	const float3	worldCameraOrigin = LWCToFloat(ResolvedView.TileOffset.WorldViewOrigin).xyz * 0.01f; // PKFX positions are 1unit = 1meter. UE 1unit = 1centimeter
+	const float3	worldCameraOrigin = LWCToFloat(ResolvedView.TileOffset.WorldViewOrigin).xyz / GLOBAL_SCALE; // PKFX positions are 1unit = 1meter. UE 1unit = 1centimeter
 
 	switch (billboarderType)
 	{
@@ -221,8 +221,8 @@ void	PopcornFXGPUBillboard(uint instanceID, float2 texCoords, out FVertexFactory
 		const float3	camToParticle = normalize(worldPos - worldCameraOrigin);
 		const float3	upAxis = float3(0.0f, camToParticle.z * 0.01f, 1.0f);
 
-		xAxis = normalize(myCross(camToParticle, upAxis));
-		yAxis = myCross(xAxis, camToParticle);
+		xAxis = normalize(crossLH(camToParticle, upAxis));
+		yAxis = crossLH(xAxis, camToParticle);
 		planeNormal = -camToParticle;
 
 		RotateTangents(particleID, rotation, xAxis, yAxis);
@@ -248,7 +248,7 @@ void	PopcornFXGPUBillboard(uint instanceID, float2 texCoords, out FVertexFactory
 		const float3	axis = PKSimData_Load3f(particleID, PopcornFXGPUBillboardVSUniforms.InAxis0sOffset);
 
 		xAxis = PopcornFXSideAxisFromNrmUp(camToParticle, axis) * radius.x;
-		const float3	upVec = myCross(xAxis, camToParticle);
+		const float3	upVec = crossLH(xAxis, camToParticle);
 		yAxis = axis * 0.5f + upVec;
 		planeNormal = -camToParticle;
 		break;
@@ -262,10 +262,10 @@ void	PopcornFXGPUBillboard(uint instanceID, float2 texCoords, out FVertexFactory
 		yAxis = axis * 0.5f;
 
 		const float	upAxisStretch = abs(texCoords.y) - 1.0f;
-		yAxis += myCross(xAxis, camToParticle) * upAxisStretch;
+		yAxis += crossLH(xAxis, camToParticle) * upAxisStretch;
 
 		texCoords.y = clamp(texCoords.y, -1.0f, 1.0f);
-		planeNormal = normalize(myCross(xAxis, yAxis));
+		planeNormal = normalize(crossLH(xAxis, yAxis));
 		break;
 	}
 	case	BILLBOARD_PlaneAligned:
@@ -276,7 +276,7 @@ void	PopcornFXGPUBillboard(uint instanceID, float2 texCoords, out FVertexFactory
 		const float3	axisNrm = PKSimData_Load3f(particleID, PopcornFXGPUBillboardVSUniforms.InAxis1sOffset);
 
 		xAxis = PopcornFXSideAxisFromNrmUp(axisNrm, axisUp);
-		yAxis = myCross(xAxis, axisNrm);
+		yAxis = crossLH(xAxis, axisNrm);
 		planeNormal = axisNrm;
 
 		RotateTangents(particleID, rotation, xAxis, yAxis);

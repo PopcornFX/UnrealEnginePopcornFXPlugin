@@ -19,6 +19,7 @@
 #include "Render/BatchDrawer_Billboard_CPU.h"
 #include "Render/BatchDrawer_Billboard_GPU.h"
 #include "Render/BatchDrawer_Ribbon_CPU.h"
+#include "Render/BatchDrawer_Ribbon_GPU.h"
 #include "Render/BatchDrawer_Triangle_CPU.h"
 #include "Render/BatchDrawer_Mesh_CPU.h"
 #include "Render/BatchDrawer_Mesh_GPU.h"
@@ -392,6 +393,8 @@ PopcornFX::CRendererBatchDrawer	*CRenderBatchManager::CreateBatchDrawer(PopcornF
 	{
 	case	PopcornFX::Renderer_Billboard:
 		return PK_NEW(CBatchDrawer_Billboard_GPUBB);
+	case	PopcornFX::Renderer_Ribbon:
+		return PK_NEW(CBatchDrawer_Ribbon_GPUBB);
 	case	PopcornFX::Renderer_Mesh:
 		return PK_NEW(CBatchDrawer_Mesh_GPUBB);
 	default:

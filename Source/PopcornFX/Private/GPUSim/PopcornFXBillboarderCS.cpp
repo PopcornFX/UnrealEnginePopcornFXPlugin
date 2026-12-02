@@ -37,6 +37,7 @@
 
 #include "SceneUtils.h"
 #include "PipelineStateCache.h"
+#include "PopcornFXGPUSorter.h"
 
 #define CS_BB_THREADGROUP_SIZE		128
 
@@ -266,7 +267,7 @@ namespace PopcornFXBillboarder
 		FRHIBatchedShaderParameters	&batchedParameters = RHICmdList.GetScratchShaderParameters();
 
 		SetShaderValue(batchedParameters, InDrawIndirectArgsBufferOffset, params.m_DrawIndirectArgsOffset);
-		SetShaderValue(batchedParameters, IndexCountPerInstance, params.m_IsCapsule ? 12 : 6);
+		SetShaderValue(batchedParameters, IndexCountPerInstance, params.m_IndexCountPerInstance);
 
 		SetSRVParameter(batchedParameters, LiveParticleCount, params.m_LiveParticleCount);
 		SetUAVParameter(batchedParameters, DrawIndirectArgsBuffer, params.m_DrawIndirectArgsBuffer);
@@ -417,6 +418,140 @@ namespace PopcornFXBillboarder
 		RHICmdList.DispatchComputeShader(threadGroupCount, 1, 1);
 		UnsetShaderUAVs(RHICmdList, shaderMapRef, shaderRHI);
 	}
+
+	//----------------------------------------------------------------------------
+
+	// static
+	bool	FRibbonSortKeysCS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return _IsGpuSupportedOnPlatform(Parameters.Platform);
+	}
+
+	//----------------------------------------------------------------------------
+
+	//static
+	void	FRibbonSortKeysCS::ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		Super::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), PK_GPU_SORT_THREADGROUP_SIZE);
+	}
+
+	//----------------------------------------------------------------------------
+
+	void	FRibbonSortKeysCS::Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FRibbonSortKeysCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount)
+	{
+		PK_NAMEDSCOPEDPROFILE("FRibbonSortKeysCS::Dispatch");
+		SCOPED_DRAW_EVENT(RHICmdList, PKFX_ComputeRibbonSortKeys);
+
+		FRHIComputeShader* shaderRHI = shaderMapRef.GetComputeShader();
+
+		SetComputePipelineState(RHICmdList, shaderRHI);
+		SetShaderParameters(RHICmdList, shaderMapRef, shaderRHI, params);
+		RHICmdList.DispatchComputeShader(sortGroupCount * PK_GPU_SORT_NUM_KEY_PER_THREAD, 1, 1);
+		UnsetShaderUAVs(RHICmdList, shaderMapRef, shaderRHI);
+	}
+
+	//----------------------------------------------------------------------------
+
+	// static
+	bool	FUpSweepCS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return _IsGpuSupportedOnPlatform(Parameters.Platform);
+	}
+
+	//----------------------------------------------------------------------------
+
+	//static
+	void	FUpSweepCS::ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		Super::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), PK_GPU_SORT_THREADGROUP_SIZE);
+		OutEnvironment.SetDefine(TEXT("NUM_KEY_PER_THREAD"), PK_GPU_SORT_NUM_KEY_PER_THREAD);
+	}
+
+	//----------------------------------------------------------------------------
+
+	void	FUpSweepCS::Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FUpSweepCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount)
+	{
+		PK_NAMEDSCOPEDPROFILE("FUpSweepCS::Dispatch");
+		SCOPED_DRAW_EVENT(RHICmdList, PKFX_UpSweep);
+
+		FRHIComputeShader* shaderRHI = shaderMapRef.GetComputeShader();
+
+		SetComputePipelineState(RHICmdList, shaderRHI);
+		SetShaderParameters(RHICmdList, shaderMapRef, shaderRHI, params);
+		RHICmdList.DispatchComputeShader(sortGroupCount, 1, 1);
+		UnsetShaderUAVs(RHICmdList, shaderMapRef, shaderRHI);
+	}
+
+	//----------------------------------------------------------------------------
+
+	// static
+	bool	FPrefixSumCS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return _IsGpuSupportedOnPlatform(Parameters.Platform);
+	}
+
+	//----------------------------------------------------------------------------
+
+	//static
+	void	FPrefixSumCS::ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		Super::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), PK_GPU_SORT_THREADGROUP_SIZE);
+	}
+
+	//----------------------------------------------------------------------------
+
+	void	FPrefixSumCS::Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FPrefixSumCS> shaderMapRef, const FParameters& params)
+	{
+		PK_NAMEDSCOPEDPROFILE("FPrefixSumCS::Dispatch");
+		SCOPED_DRAW_EVENT(RHICmdList, PKFX_PrefixSum);
+
+		FRHIComputeShader* shaderRHI = shaderMapRef.GetComputeShader();
+
+		SetComputePipelineState(RHICmdList, shaderRHI);
+		SetShaderParameters(RHICmdList, shaderMapRef, shaderRHI, params);
+		RHICmdList.DispatchComputeShader(1, 1, 1);
+		UnsetShaderUAVs(RHICmdList, shaderMapRef, shaderRHI);
+	}
+
+	//----------------------------------------------------------------------------
+
+	// static
+	bool	FDownSweepCS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return _IsGpuSupportedOnPlatform(Parameters.Platform);
+	}
+
+	//----------------------------------------------------------------------------
+
+	//static
+	void	FDownSweepCS::ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
+	{
+		Super::ModifyCompilationEnvironment(Parameters, OutEnvironment);
+
+		OutEnvironment.SetDefine(TEXT("THREADGROUP_SIZE"), PK_GPU_SORT_THREADGROUP_SIZE);
+		OutEnvironment.SetDefine(TEXT("NUM_KEY_PER_THREAD"), PK_GPU_SORT_NUM_KEY_PER_THREAD);
+	}
+
+	//----------------------------------------------------------------------------
+
+	void	FDownSweepCS::Dispatch(FRHICommandList& RHICmdList, TShaderMapRef<FDownSweepCS> shaderMapRef, const FParameters& params, const u32 sortGroupCount)
+	{
+		PK_NAMEDSCOPEDPROFILE("FDownSweepCS::Dispatch");
+		SCOPED_DRAW_EVENT(RHICmdList, PKFX_PrefixSum);
+
+		FRHIComputeShader* shaderRHI = shaderMapRef.GetComputeShader();
+
+		SetComputePipelineState(RHICmdList, shaderRHI);
+		SetShaderParameters(RHICmdList, shaderMapRef, shaderRHI, params);
+		RHICmdList.DispatchComputeShader(sortGroupCount, 1, 1);
+		UnsetShaderUAVs(RHICmdList, shaderMapRef, shaderRHI);
+	}
 } // namespace PopcornFXBillboarder
 
 //----------------------------------------------------------------------------
@@ -428,6 +563,10 @@ IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FParticleCountPerMeshCS, TEXT(PKUE
 IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FIndirectionOffsetsBufferCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXIndirectionOffsetsBufferComputeShader")), TEXT("IndirectionOffsetsBuffer"), SF_Compute);
 IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FMeshIndirectionBufferCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXMeshIndirectionBufferComputeShader")), TEXT("MeshIndirectionBuffer"), SF_Compute);
 IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FMeshMatricesCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXMeshMatricesComputeShader")), TEXT("MeshMatrices"), SF_Compute);
+IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FRibbonSortKeysCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXRibbonSortKeysComputeShader")), TEXT("SortKeys"), SF_Compute);
+IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FUpSweepCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXUpSweepComputeShader")), TEXT("UpSweep"), SF_Compute);
+IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FPrefixSumCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXPrefixSumComputeShader")), TEXT("PrefixSum"), SF_Compute);
+IMPLEMENT_SHADER_TYPE(, PopcornFXBillboarder::FDownSweepCS, TEXT(PKUE_GLOBAL_SHADER_PATH("PopcornFXDownSweepComputeShader")), TEXT("DownSweep"), SF_Compute);
 
 //----------------------------------------------------------------------------
 

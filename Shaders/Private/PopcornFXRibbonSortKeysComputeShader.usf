@@ -1,0 +1,47 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+#include "/Engine/Public/Platform.ush"
+
+/*=============================================================================
+PopcornFXRibbonSortKeysComputeShader.usf: Compute ribbon sort keys
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+
+uint SelfIDOffset;
+uint ParentIDOffset;
+uint EnabledOffset;
+uint ParticleCount;
+
+ByteAddressBuffer SimDataBuffer;
+RWStructuredBuffer<uint> SortedIndicesBuffer;
+RWStructuredBuffer<uint2> SortKeysBuffer;
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void SortKeys(uint i : SV_DispatchThreadID)
+{
+    const uint particleID = i;
+    const uint selfID = SimDataBuffer.Load2((SelfIDOffset + particleID * 2) * 4).x;
+    const uint parentID = SimDataBuffer.Load2((ParentIDOffset + particleID * 2) * 4).x;
+    const uint enabled = SimDataBuffer.Load((EnabledOffset + particleID) * 4);
+
+    // Like for CPU ribbon, we create a 44 bits sort key from the self ID (26 bits)
+	// and the parentID (18 bits). Those are packed into a uvec2 so that they are stored
+	// as a 64bits unsigned int:
+	// uint2(parentID(12), parentID(6)selfID(26))
+    uint2 key;
+    key.x = (parentID >> 6) & 0x00000FFF;
+    key.y = ((parentID << 26) & 0xFC000000) | ((~selfID) & 0x03FFFFFF);
+
+    if (particleID >= ParticleCount || enabled == 0)
+        key = ~uint2(0, 0);
+
+    // Write the sort key
+    SortKeysBuffer[particleID] = key;
+
+    // Initialize indices to identity
+    SortedIndicesBuffer[particleID] = particleID;
+}

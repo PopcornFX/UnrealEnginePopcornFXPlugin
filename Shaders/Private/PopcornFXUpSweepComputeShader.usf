@@ -1,0 +1,87 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+#include "/Engine/Public/Platform.ush"
+
+/*=============================================================================
+PopcornFXUpSweepComputeShader.usf: gpu sorting algorithm
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+
+#define CONFLICT_FREE_INDEX(a)		((a) + ((a) >> 3))
+
+StructuredBuffer<uint2> InKeys;
+RWStructuredBuffer<uint> OutCounts;
+
+uint CurrentBit;
+
+groupshared uint4 localCounts[CONFLICT_FREE_INDEX(THREADGROUP_SIZE * 4)];
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void	UpSweep(uint3 Gid : SV_GroupId, uint3 Tid : SV_GroupThreadID)
+{
+	const uint	localThreadID = Tid.x;
+	const uint	groupID = Gid.x;
+
+    const uint	currentBit = CurrentBit * 4;
+	const uint	blocki = groupID * THREADGROUP_SIZE * NUM_KEY_PER_THREAD + localThreadID;
+
+	{
+		uint	ai = localThreadID * 4;
+
+		[unroll]
+		for (uint k = 0; k < 4; ++k)
+		{
+            localCounts[CONFLICT_FREE_INDEX(ai + k)] = uint4(0, 0, 0, 0); // init to zero. Find a better way.
+        }
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+    const uint4 add1v4[4] = { uint4(1, 0, 0, 0), uint4(0, 1, 0, 0), uint4(0, 0, 1, 0), uint4(0, 0, 0, 1) };
+
+	for (uint item = 0; item < NUM_KEY_PER_THREAD; ++item)
+	{
+        const uint2 fullKey64 = InKeys[blocki + item * THREADGROUP_SIZE];
+		uint		keyBits = ((currentBit < 32 ? fullKey64.y : fullKey64.x) >> (currentBit % 32)) & 15;
+
+		const uint	rowOffset = keyBits / 4;
+		const uint	subCounter = keyBits & (4 - 1);
+		localCounts[CONFLICT_FREE_INDEX(localThreadID * 4 + rowOffset)] += add1v4[subCounter];
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+	{
+		// Here we unroll the loop to make use of all the threads
+		uint	ai = localThreadID * 2;
+		uint	bi = localThreadID * 2 + THREADGROUP_SIZE * 2;
+
+		localCounts[CONFLICT_FREE_INDEX(ai)] += localCounts[CONFLICT_FREE_INDEX(bi)];
+		localCounts[CONFLICT_FREE_INDEX(ai + 1)] += localCounts[CONFLICT_FREE_INDEX(bi + 1)];
+	}
+    
+	for (uint d = THREADGROUP_SIZE / 4; d > 0; d /= 2)
+	{
+        GroupMemoryBarrierWithGroupSync();
+		if (localThreadID < d * 4)
+		{
+			uint	ai = localThreadID;
+			uint	bi = localThreadID + d * 4;
+
+		    localCounts[CONFLICT_FREE_INDEX(ai)] += localCounts[CONFLICT_FREE_INDEX(bi)];
+		}
+	}
+    GroupMemoryBarrierWithGroupSync();
+
+	if (localThreadID < 4)
+	{
+        OutCounts[(groupID * 4 + localThreadID) * 4 + 0] = localCounts[CONFLICT_FREE_INDEX(localThreadID)].x;
+        OutCounts[(groupID * 4 + localThreadID) * 4 + 1] = localCounts[CONFLICT_FREE_INDEX(localThreadID)].y;
+        OutCounts[(groupID * 4 + localThreadID) * 4 + 2] = localCounts[CONFLICT_FREE_INDEX(localThreadID)].z;
+        OutCounts[(groupID * 4 + localThreadID) * 4 + 3] = localCounts[CONFLICT_FREE_INDEX(localThreadID)].w;
+    }
+}
+
