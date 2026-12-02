@@ -78,7 +78,7 @@ public:
 	{
 		FPopcornFXGPUVertexFactory	*_vertexFactory = (FPopcornFXGPUVertexFactory*)vertexFactory;
 		shaderBindings.Add(shader->GetUniformBufferParameter<FPopcornFXUniforms>(), _vertexFactory->GetVSUniformBuffer());
-		shaderBindings.Add(shader->GetUniformBufferParameter<FPopcornFXGPUBillboardVSUniforms>(), _vertexFactory->GetVSUniformBuffer());
+		shaderBindings.Add(shader->GetUniformBufferParameter<FPopcornFXGPUBillboardVSUniforms>(), _vertexFactory->GetGPUBillboardVSUniformBuffer());
 	}
 };
 

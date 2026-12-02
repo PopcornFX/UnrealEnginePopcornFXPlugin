@@ -202,7 +202,7 @@ PopcornFX::CImage::EFormat	_UE2PKImageFormat(const EPixelFormat pixelFormat, boo
 //		UE2PK_IMAGE(PF_R5G6B5_UNORM			, );
 		UE2PK_IMAGE_SRGB(PF_R8G8B8A8		, Format_BGRA8);
 		UE2PK_IMAGE_SRGB(PF_A8R8G8B8		, Format_BGRA8);
-//		UE2PK_IMAGE(PF_BC4					, );
+		UE2PK_IMAGE(PF_BC4					, Format_BC4_UNorm);
 //		UE2PK_IMAGE(PF_R8G8					, );
 //		UE2PK_IMAGE(PF_ATC_RGB				, );
 //		UE2PK_IMAGE(PF_ATC_RGBA_E			, );
@@ -218,8 +218,8 @@ PopcornFX::CImage::EFormat	_UE2PKImageFormat(const EPixelFormat pixelFormat, boo
 //		UE2PK_IMAGE(PF_ASTC_8x8				, );
 //		UE2PK_IMAGE(PF_ASTC_10x10			, );
 //		UE2PK_IMAGE(PF_ASTC_12x12			, );
-//		UE2PK_IMAGE(PF_BC6H					, );
-//		UE2PK_IMAGE(PF_BC7					, );
+		UE2PK_IMAGE(PF_BC6H					, Format_BC6H_UF16);	// UE has no signed BC6H: PF_BC6H is DXGI_FORMAT_BC6H_UF16 / VK_FORMAT_BC6H_UFLOAT_BLOCK
+		UE2PK_IMAGE(PF_BC7					, Format_BC7);
 //		UE2PK_IMAGE(PF_MAX					, );
 		default:
 			break;

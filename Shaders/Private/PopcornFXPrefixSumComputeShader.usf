@@ -1,0 +1,246 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+#include "/Engine/Public/Platform.ush"
+
+/*=============================================================================
+PopcornFXPrefixSumComputeShader.usf: gpu sorting algorithm
+=============================================================================*/
+
+#include "/Engine/Private/Common.ush"
+
+#define CONFLICT_FREE_INDEX(a) ((a) + ((a) >> 3))
+
+RWStructuredBuffer<uint> InOutCounts;
+
+uint CurrentBit;
+uint GroupCount;
+
+groupshared uint4 groupCounts[CONFLICT_FREE_INDEX(THREADGROUP_SIZE * 4)];
+
+[numthreads(THREADGROUP_SIZE, 1, 1)]
+void	PrefixSum(uint3 Tid : SV_GroupThreadId)
+{
+	const uint	localThreadID = Tid.x;
+	const uint	groupCount = GroupCount;
+
+	{
+		const uint	ai = localThreadID * 4;
+		if (localThreadID < groupCount)
+		{
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+            {
+                groupCounts[CONFLICT_FREE_INDEX(ai + k)] = uint4(InOutCounts[(ai + k) * 4 + 0], InOutCounts[(ai + k) * 4 + 1], InOutCounts[(ai + k) * 4 + 2], InOutCounts[(ai + k) * 4 + 3]);
+            }
+        }
+		else
+		{
+			[unroll]
+            for (uint k = 0; k < 4; ++k)
+				groupCounts[CONFLICT_FREE_INDEX(ai + k)] = uint4(0, 0, 0, 0); // init to zero. Find a better way.
+		}
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+
+	for (uint offseti = THREADGROUP_SIZE; offseti < groupCount; offseti += THREADGROUP_SIZE)
+	{
+		// Load local counts
+
+		if (offseti + localThreadID < groupCount)
+		{
+			const uint	ai = localThreadID * 4;
+			const uint	bi = (offseti + localThreadID) * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+                groupCounts[CONFLICT_FREE_INDEX(ai + k)] += uint4(InOutCounts[(bi + k) * 4 + 0], InOutCounts[(bi + k) * 4 + 1], InOutCounts[(bi + k) * 4 + 2], InOutCounts[(bi + k) * 4 + 3]);
+        }
+	}
+
+    GroupMemoryBarrierWithGroupSync();
+	{
+		// Here we unroll the loop to make use of all the threads
+		uint	ai = localThreadID * 2;
+		uint	bi = localThreadID * 2 + THREADGROUP_SIZE * 2;
+
+		groupCounts[CONFLICT_FREE_INDEX(ai)] += groupCounts[CONFLICT_FREE_INDEX(bi)];
+		groupCounts[CONFLICT_FREE_INDEX(ai + 1)] += groupCounts[CONFLICT_FREE_INDEX(bi + 1)];
+	}
+	for (uint d = THREADGROUP_SIZE / 4; d > 0; d /= 2)
+	{
+        GroupMemoryBarrierWithGroupSync();
+		if (localThreadID < d * 4)
+		{
+			uint	ai = localThreadID;
+			uint	bi = localThreadID + d * 4;
+
+			groupCounts[CONFLICT_FREE_INDEX(ai)] += groupCounts[CONFLICT_FREE_INDEX(bi)];
+		}
+	}
+    GroupMemoryBarrierWithGroupSync();
+
+	uint4	offsetGlobal[4];
+	{
+		offsetGlobal[0].x = 0;
+		offsetGlobal[0].y = offsetGlobal[0].x + groupCounts[CONFLICT_FREE_INDEX(0)].x;
+		offsetGlobal[0].z = offsetGlobal[0].y + groupCounts[CONFLICT_FREE_INDEX(0)].y;
+		offsetGlobal[0].w = offsetGlobal[0].z + groupCounts[CONFLICT_FREE_INDEX(0)].z;
+
+		for (uint k = 1; k < 4; ++k)
+		{
+			offsetGlobal[k].x = offsetGlobal[k - 1].w + groupCounts[CONFLICT_FREE_INDEX(k - 1)].w;
+			offsetGlobal[k].y = offsetGlobal[k    ].x + groupCounts[CONFLICT_FREE_INDEX(k)].x;
+			offsetGlobal[k].z = offsetGlobal[k    ].y + groupCounts[CONFLICT_FREE_INDEX(k)].y;
+			offsetGlobal[k].w = offsetGlobal[k    ].z + groupCounts[CONFLICT_FREE_INDEX(k)].z;
+		}
+	}
+
+	uint4	totalCountsPrevious[4];
+	{
+		[unroll]
+		for (uint k = 0; k < 4; ++k)
+			totalCountsPrevious[k] = uint4(0, 0, 0, 0);
+	}
+
+	// Loop on the whole buffer (main-loop)
+
+	for (uint offseti = 0; offseti < groupCount; offseti += THREADGROUP_SIZE)
+	{
+
+        GroupMemoryBarrierWithGroupSync();
+
+		// Load local counts
+		if (offseti + localThreadID < groupCount)
+		{
+			const uint	ai = localThreadID * 4;
+			const uint	bi = (offseti + localThreadID) * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+                groupCounts[CONFLICT_FREE_INDEX(ai + k)] = uint4(InOutCounts[(bi + k) * 4 + 0], InOutCounts[(bi + k) * 4 + 1], InOutCounts[(bi + k) * 4 + 2], InOutCounts[(bi + k) * 4 + 3]);
+        }
+		else
+		{
+			const uint	ai = localThreadID * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+			{
+				groupCounts[CONFLICT_FREE_INDEX(ai + k)] = uint4(0, 0, 0, 0); // init to zero. Find a better way.
+			}
+		}
+
+		// Compute the offests for each group (the 'GET_GROUPSHARED(groupCounts)' becomes 'groupOffests')
+
+		// -> AllReduce op. (offset-by-sum over groups) - up
+
+		// Unrolling to make use of all the threads
+		uint		stride = 1;
+		{
+            GroupMemoryBarrierWithGroupSync();
+			// Instead of one thread per 4 uvec4 values. We divide threads so each thread has 2 uvec4 value.
+			uint	localLane = localThreadID / 2;
+			uint	localOffset = (localThreadID & 1);
+			uint	ai = ((localLane * 2 + 1) * stride - 1) * 4;
+			uint	bi = ((localLane * 2 + 2) * stride - 1) * 4;
+			groupCounts[CONFLICT_FREE_INDEX(bi + localOffset)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset)];
+			groupCounts[CONFLICT_FREE_INDEX(bi + localOffset + 2)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset + 2)];
+			stride *= 2;
+		}
+		for (uint d = THREADGROUP_SIZE / 4; d > 0; d /= 2)
+		{
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID < d * 4)
+			{
+				// Instead of one thread per 4 uvec4 values. We divide threads so each thread has 1 uvec4 value
+				uint	localLane = localThreadID / 4;
+				uint	localOffset = localThreadID & 3;
+				uint	ai = ((localLane * 2 + 1) * stride - 1) * 4;
+				uint	bi = ((localLane * 2 + 2) * stride - 1) * 4;
+				groupCounts[CONFLICT_FREE_INDEX(bi + localOffset)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset)];
+			}
+			stride *= 2;
+		}
+
+		for (uint d = 1; d < THREADGROUP_SIZE / 2; d *= 2)
+		{
+			stride /= 2;
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID > 3 && localThreadID < d * 4)
+			{
+				// Instead of one thread per 4 uvec4 values. We divide threads so each thread has 1 uvec4 value
+				uint	localLane = localThreadID / 4;
+				uint	localOffset = localThreadID & 3;
+				uint	ai = ((localLane * 2 + 0) * stride - 1) * 4;
+				uint	bi = ((localLane * 2 + 1) * stride - 1) * 4;
+
+				groupCounts[CONFLICT_FREE_INDEX(bi + localOffset)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset)];
+			}
+		}
+		{
+			stride /= 2;
+            GroupMemoryBarrierWithGroupSync();
+			if (localThreadID > 1)
+			{
+				// There is not enought thread for each thread to compute 1 uvec4 value so we assign each thread 2 uvec4 values and compute 2 times.
+				uint	localLane = localThreadID / 2;
+				uint	localOffset = localThreadID & 1;
+				uint	ai = ((localLane * 2 + 0) * stride - 1) * 4;
+				uint	bi = ((localLane * 2 + 1) * stride - 1) * 4;
+
+				groupCounts[CONFLICT_FREE_INDEX(bi + localOffset)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset)];
+				groupCounts[CONFLICT_FREE_INDEX(bi + localOffset + 2)] += groupCounts[CONFLICT_FREE_INDEX(ai + localOffset + 2)];
+			}
+		}
+		// Write the offsets for each groups
+
+        GroupMemoryBarrierWithGroupSync();
+
+		if (localThreadID == 0 && (offseti + localThreadID < groupCount))
+		{
+			const uint	bi = (offseti + localThreadID) * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+			{
+                uint4 offset = offsetGlobal[k] + totalCountsPrevious[k];
+                InOutCounts[(bi + k) * 4 + 0] = offset.x;
+                InOutCounts[(bi + k) * 4 + 1] = offset.y;
+                InOutCounts[(bi + k) * 4 + 2] = offset.z;
+                InOutCounts[(bi + k) * 4 + 3] = offset.w;
+            }
+		}
+
+		if (localThreadID != THREADGROUP_SIZE - 1 && (offseti + localThreadID + 1 < groupCount))
+		{
+			const uint	ai = localThreadID * 4;
+			const uint	bi = (offseti + localThreadID + 1) * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+			{
+                uint4 offset = offsetGlobal[k] + totalCountsPrevious[k] + groupCounts[CONFLICT_FREE_INDEX(ai + k)];
+                InOutCounts[(bi + k) * 4 + 0] = offset.x;
+                InOutCounts[(bi + k) * 4 + 1] = offset.y;
+                InOutCounts[(bi + k) * 4 + 2] = offset.z;
+                InOutCounts[(bi + k) * 4 + 3] = offset.w;
+            }
+		}
+
+		// Accumulate for the next iteration
+
+		{
+			const uint	ai = (THREADGROUP_SIZE - 1) * 4;
+
+			[unroll]
+			for (uint k = 0; k < 4; ++k)
+			{
+				totalCountsPrevious[k] += groupCounts[CONFLICT_FREE_INDEX(ai + k)];
+			}
+		}
+	}
+}

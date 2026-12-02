@@ -20,6 +20,7 @@
 #include "Render/PopcornFXShaderUtils.h"
 #include "Render/PopcornFXRendererProperties.h"
 #include "PopcornFXStats.h"
+#include "ProfilingDebugging/RealtimeGPUProfiler.h"
 
 #include <pk_render_helpers/include/render_features/rh_features_basic.h>
 
@@ -418,8 +419,7 @@ bool	CBatchDrawer_Billboard_GPUBB::_IsAdditionalInputSupported(const PopcornFX::
 	{
 		if (fieldName == PopcornFX::BasicRendererProperties::SID_Atlas_TextureID())
 			outStreamOffsetType = StreamOffset_TextureIDs;
-		else if (fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_Cursor() ||
-				 fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_AlphaRemapCursor())
+		else if (fieldName == PopcornFX::BasicRendererProperties::SID_AlphaRemap_Cursor())
 			outStreamOffsetType = StreamOffset_AlphaCursors;
 	}
 	return outStreamOffsetType != EPopcornFXAdditionalStreamOffsets::__SupportedAdditionalStreamCount;
@@ -825,7 +825,7 @@ bool	CBatchDrawer_Billboard_GPUBB::LaunchCustomTasks(PopcornFX::SRenderContext &
 			}
 #endif
 			copyParams.m_DrawIndirectArgsBuffer = m_DrawIndirectBuffer.UAV;
-			copyParams.m_IsCapsule = m_CapsulesDC;
+			copyParams.m_IndexCountPerInstance = m_CapsulesDC ? 12 : 6;
 			copyParams.m_DrawIndirectArgsOffset = iDr * FDrawIndexedIndirectArgs::kCount;
 
 			SetComputePipelineState(RHICmdList, copySizeBufferCS.GetComputeShader());

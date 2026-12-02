@@ -1,0 +1,366 @@
+//----------------------------------------------------------------------------
+// Copyright Persistant Studios, SARL.
+// https://popcornfx.com/popcornfx-community-license/
+//----------------------------------------------------------------------------
+
+/*=============================================================================
+PopcornFXGPURibbon.ush: GPU ribbon code
+=============================================================================*/
+
+#include "PopcornFXCommon.ush"
+
+// TODO: Make this an uniform (configurable in UE settings)
+#define GLOBAL_SCALE	100.0f
+
+//----------------------------------------------------------------------------
+
+struct FVertexFactoryIntermediates
+{
+    float3 ParticleWorldPosition; // UE units
+    float3 VertexWorldPosition; // UE units
+    float3 VertexPrevWorldPosition; // UE units
+    float4 VertexTexCoords;
+
+    float4 ParticleColor;
+    float4 ParticleEmissiveColor;
+    float3 VertexWorldNormal;
+    float4 VertexWorldTangent;
+    float3x3 TangentToLocal;
+
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	float4	DynamicParameter;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	float4	DynamicParameter1;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	float4	DynamicParameter2;
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	float4	DynamicParameter3;
+#endif
+
+	/** Random value per particle [0-1]. */
+    float Random;
+
+	/** Cached primitive and instance data */
+    FSceneDataIntermediates SceneData;
+};
+
+//----------------------------------------------------------------------------
+
+// LeftHanded:
+#define		crossLH(a, b)	cross(b, a)
+
+//----------------------------------------------------------------------------
+// Draw request data
+//----------------------------------------------------------------------------
+
+#define NORMALIZER_EPSILON			1.0e-8f
+#define	BB_Flag_BillboardMask		7U	// 3 firsts bits
+
+//----------------------------------------------------------------------------
+// Billboarding modes
+//----------------------------------------------------------------------------
+
+#define RIBBON_ViewposAligned		        1U
+#define RIBBON_NormalAxisAligned	        2U
+#define RIBBON_SideAxisAligned              3U
+#define RIBBON_SideAxisAlignedTube	        4U
+#define RIBBON_SideAxisAlignedMultiPlane    5U
+
+//----------------------------------------------------------------------------
+
+//----------------------------------------------------------------------------
+// Basic Transform
+//----------------------------------------------------------------------------
+#define BasicTransform_Flag_RotateUV    1U
+#define BasicTransform_Flag_FlipU       2U
+#define BasicTransform_Flag_FlipV       4U
+
+//----------------------------------------------------------------------------
+
+void PopcornFXGPURibbon(uint instanceID, float2 texCoords, out FVertexFactoryIntermediates intermediates)
+{
+    intermediates = (FVertexFactoryIntermediates) 0;
+
+    const bool isFrontSide = texCoords.x > 0.0f;
+    const uint offsetParticleID = isFrontSide ? 1 : 0;
+
+    uint maxID = PopcornFXGPURibbonVSUniforms.ParticleCount - 1;
+    uint particleID = offsetParticleID + instanceID;
+    uint particleIDPrev = uint(max(int(particleID - 1), 0));
+    uint particleIDNext = min(particleID + 1, maxID);
+
+    // Particles are sorted
+    particleID = asuint(PopcornFXGPURibbonVSUniforms.InSortedIndices[particleID]);
+    particleIDPrev = asuint(PopcornFXGPURibbonVSUniforms.InSortedIndices[particleIDPrev]);
+    particleIDNext = asuint(PopcornFXGPURibbonVSUniforms.InSortedIndices[particleIDNext]);
+
+    const uint parentID = PopcornFXUniforms.InSimData[PopcornFXGPURibbonVSUniforms.InParentIDsOffset + particleID * 2];
+    const uint parentIDPrev = PopcornFXUniforms.InSimData[PopcornFXGPURibbonVSUniforms.InParentIDsOffset + particleIDPrev * 2];
+    const uint parentIDNext = PopcornFXUniforms.InSimData[PopcornFXGPURibbonVSUniforms.InParentIDsOffset + particleIDNext * 2];
+    
+    // If prev or next particles are from another ribbon, use middle particleID.
+    if (parentIDPrev != parentID)
+        particleIDPrev = particleID;
+    if (parentIDNext != parentID)
+        particleIDNext = particleID;
+    
+    // Do not render if...
+    const bool isLast = (!isFrontSide && (particleID == particleIDNext)) ||
+							(isFrontSide && (particleID == particleIDPrev)) ||
+							(instanceID == maxID);
+    const float doRender = isLast ? 0.0f : 1.0f;
+    
+    // Positions
+    const float3 pos = PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InPositionsOffset);
+    const float3 posPrev = PKSimData_Load3f(particleIDPrev, PopcornFXGPURibbonVSUniforms.InPositionsOffset);
+    const float3 posNext = PKSimData_Load3f(particleIDNext, PopcornFXGPURibbonVSUniforms.InPositionsOffset);
+    const float3 center = 0.5f * (isFrontSide ? (pos + posPrev) : (pos + posNext));
+    
+    // Width
+    const float width = PKSimData_Loadf(particleID, PopcornFXGPURibbonVSUniforms.InWidthOffset);
+
+    const float4 currentDr = PopcornFXGPURibbonVSUniforms.DrawRequest;
+    const uint flags = asuint(currentDr.x);
+    const uint billboarderType = flags & BB_Flag_BillboardMask;
+    const float quadCount = currentDr.z;
+    
+    // PKFX positions are 1unit = 1meter. UE 1unit = 1centimeter
+    const float3 viewPos = LWCToFloat(ResolvedView.TileOffset.WorldViewOrigin).xyz / GLOBAL_SCALE;
+
+    // Billboarding will write those
+    float3 tangent0 = float3(0.0f, 0.0f, 0.0f); // Ribbon side axis, unnormalized
+    float3 tangent1 = float3(0.0f, 0.0f, 0.0f); // Ribbon longitudinal axis, unnormalized
+    float3 normal = float3(0.0f, 0.0f, 0.0f); // Vertex normal vector
+    
+    float quadId = 1.0f;
+    
+    if (billboarderType == RIBBON_SideAxisAlignedTube || billboarderType == RIBBON_SideAxisAlignedMultiPlane)
+        quadId = abs(texCoords.x);
+
+    switch (billboarderType)
+    {
+        case RIBBON_ViewposAligned:
+	    { 
+            const float3 prevToNext = posNext - posPrev;
+
+            normal = pos - viewPos;
+
+            tangent1 = isFrontSide ? (pos - posPrev) : (posNext - pos);
+            tangent0 = normalize(crossLH(normal, prevToNext));
+            normal = normalize(crossLH(tangent0, prevToNext));
+
+            tangent0 *= width * doRender;
+
+            break;
+        }
+        case RIBBON_NormalAxisAligned:
+	    {
+            const float3 axis0 = PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InAxis0sOffset);
+            
+            const float3 prevToNext = posNext - posPrev;
+
+            normal = -axis0;
+
+            tangent1 = isFrontSide ? (pos - posPrev) : (posNext - pos);
+            tangent0 = normalize(crossLH(normal, prevToNext));
+            normal = normalize(crossLH(tangent0, prevToNext));
+
+            tangent0 *= width * doRender;
+
+            break;
+        }
+        case RIBBON_SideAxisAligned:
+	    {
+            const float3 axis0 = PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InAxis0sOffset);
+
+            const float3 prevToNext = posNext - posPrev;
+
+            tangent1 = isFrontSide ? (pos - posPrev) : (posNext - pos);
+            tangent0 = -axis0;
+            normal = normalize(crossLH(tangent0, prevToNext));
+            
+            tangent0 *= width * doRender;
+
+            break;
+        }
+        case RIBBON_SideAxisAlignedTube:
+	    {
+            const float3 axis0 = PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InAxis0sOffset);
+
+            const float3 prevToNext = posNext - posPrev;
+
+            tangent1 = isFrontSide ? (pos - posPrev) : (posNext - pos);
+            tangent0 = -normalize(axis0);
+            normal = normalize(crossLH(tangent0, prevToNext));
+            
+            tangent0 *= width * doRender;
+            
+            // Quaternion rotation of the normal vector around prevToNext axis
+            const float     angle = PI * (quadId - 1) / quadCount;
+            const float     sinTheta = sin(angle);
+            const float     cosTheta = cos(angle);
+            const float3    u = normalize(prevToNext) * sinTheta;
+            const float3    uv = crossLH(u, normal);
+            const float3    uuv = crossLH(u, uv);
+            
+            normal = uv * (cosTheta + cosTheta) + (normal + (uuv + uuv));
+
+            break;
+        }
+        case RIBBON_SideAxisAlignedMultiPlane:
+	    {
+            const float3 axis0 = PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InAxis0sOffset);
+
+            const float3 prevToNext = posNext - posPrev;
+            
+            tangent1 = isFrontSide ? (pos - posPrev) : (posNext - pos);
+            tangent0 = -normalize(axis0);
+            
+            // Quaternion rotation of the tangent0 vector around prevToNext axis
+            const float     angle = PI * (quadId - 1) / quadCount * 0.5f;
+            const float     sinTheta = sin(angle);
+            const float     cosTheta = cos(angle);
+            const float3    u = normalize(prevToNext) * sinTheta;
+            const float3    uv = crossLH(u, tangent0);
+            const float3    uuv = crossLH(u, uv);
+            
+            tangent0 = uv * (cosTheta + cosTheta) + (tangent0 + (uuv + uuv));
+            tangent0 *= width * doRender;
+
+            normal = normalize(crossLH(tangent0, prevToNext));
+
+            break;
+        }
+    }
+    
+    // We use tangents to transform [-1 +1] coords to world space position
+    const float2 cornerCoords = texCoords / float2(quadId, 1.0f);
+
+    float3 bbCorner = tangent1 * cornerCoords.x * 0.5f + tangent0 * cornerCoords.y;
+    
+    if (billboarderType == RIBBON_SideAxisAlignedTube)
+        bbCorner = tangent1 * cornerCoords.x * 0.5f + normal * width * doRender;
+
+    intermediates.ParticleWorldPosition = (center) * GLOBAL_SCALE;
+
+    intermediates.VertexWorldPosition = (center + bbCorner) * GLOBAL_SCALE;
+    intermediates.VertexWorldPosition += LWCToFloat(ResolvedView.TileOffset.PreViewTranslation);
+
+    if (PopcornFXGPURibbonVSUniforms.InVelocityOffset != -1)
+        intermediates.VertexPrevWorldPosition = (center + bbCorner - PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InVelocityOffset)) * GLOBAL_SCALE;
+    else
+        intermediates.VertexPrevWorldPosition = (center + bbCorner) * GLOBAL_SCALE;
+    intermediates.VertexPrevWorldPosition += LWCToFloat(ResolvedView.TileOffset.PrevPreViewTranslation);
+    
+    // Remap corners from [-1 +1] to [0 1] texCoords
+    texCoords = cornerCoords * 0.5f + 0.5f;
+
+    if (PopcornFXGPURibbonVSUniforms.InCustomTextureUOffset != -1)
+        texCoords.x = PKSimData_Loadf(particleID, PopcornFXGPURibbonVSUniforms.InCustomTextureUOffset);
+
+    const uint rotateUV = (PopcornFXGPURibbonVSUniforms.BasicTransforms & BasicTransform_Flag_RotateUV) != 0;
+    const uint flipU = (PopcornFXGPURibbonVSUniforms.BasicTransforms & BasicTransform_Flag_FlipU) != 0;
+    const uint flipV = ((PopcornFXGPURibbonVSUniforms.BasicTransforms & BasicTransform_Flag_FlipV) != 0) != rotateUV;
+    
+    if (rotateUV)
+        texCoords.xy = texCoords.yx;
+    if (flipU)
+        texCoords.x = 1.0f - texCoords.x;
+    if (flipV)
+        texCoords.y = 1.0f - texCoords.y;
+
+    // Texcoords
+    intermediates.VertexTexCoords = texCoords.xyxy;
+
+    float alphaCursor = 0.0f;
+    float atlasID = 0.0f;
+
+    if (PopcornFXGPURibbonVSUniforms.InTextureIDsOffset != -1)
+    {
+        // Resolve UVs from rectangle list
+		const float		textureID = PKSimData_Loadf(particleID, PopcornFXGPURibbonVSUniforms.InTextureIDsOffset);
+		const uint		atlasID0 = min((uint)abs(textureID), PopcornFXGPURibbonVSUniforms.AtlasRectCount - 1);
+		const float4	rect0 = PopcornFXGPURibbonVSUniforms.AtlasBuffer[atlasID0];
+
+        intermediates.VertexTexCoords.xy = texCoords * rect0.xy + rect0.zw;
+
+        if (PopcornFXGPURibbonVSUniforms.HasSecondUVSet)
+		{
+			const uint		atlasID1 = min(atlasID0 + 1, PopcornFXGPURibbonVSUniforms.AtlasRectCount - 1);
+			const float4	rect1 = PopcornFXGPURibbonVSUniforms.AtlasBuffer[atlasID1];
+
+			intermediates.VertexTexCoords.zw = texCoords * rect1.xy + rect1.zw;
+		}
+		else
+			intermediates.VertexTexCoords.zw = intermediates.VertexTexCoords.xy;
+
+        atlasID = frac(textureID);
+    }
+
+	// Copies
+    if (PopcornFXGPURibbonVSUniforms.InColorsOffset != -1)
+        intermediates.ParticleColor = PKSimData_Load4f(particleID, PopcornFXGPURibbonVSUniforms.InColorsOffset);
+    if (PopcornFXGPURibbonVSUniforms.InEmissiveColorsOffset3 != -1)
+        intermediates.ParticleEmissiveColor = float4(PKSimData_Load3f(particleID, PopcornFXGPURibbonVSUniforms.InEmissiveColorsOffset3), 1.0f);
+    if (PopcornFXGPURibbonVSUniforms.InEmissiveColorsOffset4 != -1)
+        intermediates.ParticleEmissiveColor = PKSimData_Load4f(particleID, PopcornFXGPURibbonVSUniforms.InEmissiveColorsOffset4);
+    if (PopcornFXGPURibbonVSUniforms.InAlphaCursorsOffset != -1)
+        alphaCursor = PKSimData_Loadf(particleID, PopcornFXGPURibbonVSUniforms.InAlphaCursorsOffset);
+
+    // Normal
+    const float normalBendingFactor = currentDr.y;
+    if (normalBendingFactor > 0.0f)
+    {
+        const float3 tangent0Norm = normalize(tangent0);
+        const float3 tangent1Norm = normalize(tangent1);
+        const float oneMinusNormalBendingFactor = (1.0f - normalBendingFactor);
+
+        const float3 bentNormal = (tangent0Norm * cornerCoords.y);
+        intermediates.VertexWorldNormal = normalize(normal * oneMinusNormalBendingFactor + bentNormal * normalBendingFactor);
+    }
+    else
+        intermediates.VertexWorldNormal = normalize(normal);
+    
+    // With ribbon, bent normals are pushed along tangent0 axis only (ribbon side axis)
+	// This means that tangent1, which is ribbon longitudinal axis, is not impacted.
+	// w = -1.0f will work with default ribbon, but won't adapt to
+	// transforming the UVs / custom U. Fix that in CPU bb, then here. 
+    intermediates.VertexWorldTangent = float4(normalize(tangent1), -1.0f);
+    
+    // Construct TangentToLocal
+	{
+        float3 normal = intermediates.VertexWorldNormal;
+        float3 tangent = intermediates.VertexWorldTangent.xyz;
+        float3 binormal = normalize(cross(normal, tangent));
+        tangent = cross(binormal, normal);
+
+        intermediates.TangentToLocal[0] = tangent;
+        intermediates.TangentToLocal[1] = binormal;
+        intermediates.TangentToLocal[2] = normal;
+    }
+    
+#if (DYNAMIC_PARAMETERS_MASK & 1)
+	intermediates.DynamicParameter = float4(atlasID, alphaCursor, 0.0f, 0.0f);
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 2)
+	if (PopcornFXGPURibbonVSUniforms.InDynamicParameter1sOffset != -1)
+		intermediates.DynamicParameter1 = PKSimData_Load4f(particleID, PopcornFXGPURibbonVSUniforms.InDynamicParameter1sOffset);
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 4)
+	if (PopcornFXGPURibbonVSUniforms.InDynamicParameter2sOffset != -1)
+		intermediates.DynamicParameter2 = PKSimData_Load4f(particleID, PopcornFXGPURibbonVSUniforms.InDynamicParameter2sOffset);
+#endif
+#if (DYNAMIC_PARAMETERS_MASK & 8)
+	if (PopcornFXGPURibbonVSUniforms.InDynamicParameter3sOffset != -1)
+		intermediates.DynamicParameter3 = PKSimData_Load4f(particleID, PopcornFXGPURibbonVSUniforms.InDynamicParameter3sOffset);
+#endif
+
+#if NEEDS_PARTICLE_RANDOM
+	intermediates.Random = PseudoRandom(float2(particleID, particleID) + float2(PopcornFXGPURibbonVSUniforms.InstRandom, PopcornFXGPURibbonVSUniforms.InstRandom));
+#else
+    intermediates.Random = 0.0f;
+#endif
+}

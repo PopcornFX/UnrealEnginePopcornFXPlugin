@@ -754,9 +754,9 @@ FString		FPopcornFXPlugin::BuildPathFromPkPath(const PopcornFX::CString &pkPath,
 	const PopcornFX::CGuid	lastSlash = path.FindLastOf('/');
 	path += ".";
 	if (lastSlash.Valid())
-		path.Append(path.Data() + lastSlash + 1, path.Length() - lastSlash - 2 /*the '/' and '.'*/);
+		path.Append(PopcornFX::CStringView(path.Data() + lastSlash + 1, path.Length() - lastSlash - 2 /*the '/' and '.'*/));
 	else
-		path.Append(path.Data(), path.Length() - 1 /*the '.'*/);
+		path.Append(PopcornFX::CStringView(path.Data(), path.Length() - 1 /*the '.'*/));
 
 	return ToUE(path);
 }
