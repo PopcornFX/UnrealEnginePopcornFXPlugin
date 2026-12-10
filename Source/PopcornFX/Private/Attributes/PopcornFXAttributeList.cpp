@@ -94,7 +94,6 @@ void	ResetAttribute(FPopcornFXAttributeDesc &attrib, const PopcornFX::CParticleA
 	{
 		attrib.m_AttributeName = *ToUE(decl->ExportedName());
 		attrib.m_AttributeType = decl->ExportedType();
-		attrib.m_IsPrivate = decl->IsPrivate();
 
 #if WITH_EDITOR
 		PK_STATIC_ASSERT(EPopcornFXAttributeSemantic::AttributeSemantic_None			== (u32)PopcornFX::DataSemantic_None);
@@ -232,7 +231,6 @@ void	ResetAttributeSampler(FPopcornFXSamplerDesc &desc, FPopcornFXSampler &attri
 		default:
 			break;
 		}
-		desc.m_IsPrivate = decl->IsPrivate();
 
 		desc.m_AttributeCategoryName = *ToUE(decl->CategoryName().MapDefault());
 		if (desc.m_AttributeCategoryName.IsEmpty())
@@ -260,6 +258,55 @@ inline const PopcornFX::TMemoryView<const PopcornFX::SAttributesContainer_SAttri
 	PK_ASSERT(attrList != null);
 	PK_ASSERT(attrList->CheckDataIntegrity());
 	return PopcornFX::TMemoryView<const PopcornFX::SAttributesContainer_SAttrib>(reinterpret_cast<const PopcornFX::SAttributesContainer_SAttrib*>(attrList->m_AttributesRawData.GetData()), attrList->AttributeDescCount());
+}
+
+//----------------------------------------------------------------------------
+
+static const PopcornFX::CParticleAttributeList	*EffectAttributeList(UPopcornFXEffect *effect)
+{
+	if (effect == null || effect->Effect() == null)
+		return null;
+	return effect->Effect()->AttributeList().Get();
+}
+
+//----------------------------------------------------------------------------
+
+template <typename _Decl>
+static int32	PublicDeclCount(const PopcornFX::TMemoryView<const _Decl * const> &decls)
+{
+	int32	count = 0;
+	for (uint32 i = 0; i < decls.Count(); ++i)
+		count += decls[i]->IsPrivate() ? 0 : 1;
+	return count;
+}
+
+//----------------------------------------------------------------------------
+
+template <typename _Decl>
+static int32	PublicDeclIndex(const PopcornFX::TMemoryView<const _Decl * const> &decls, int32 publicIndex, int32 publicCount)
+{
+	if (publicIndex < 0 || publicIndex >= publicCount)
+		return -1;
+	if (publicCount == int32(decls.Count()))
+		return publicIndex;
+	for (uint32 i = 0; i < decls.Count(); ++i)
+	{
+		if (decls[i]->IsPrivate())
+			continue;
+		if (publicIndex-- == 0)
+			return int32(i);
+	}
+	return -1;
+}
+
+//----------------------------------------------------------------------------
+
+int32	FPopcornFXAttributeList::_ResolveAttributeDeclIndex(int32 attributeId) const
+{
+	const PopcornFX::CParticleAttributeList	*attrList = EffectAttributeList(m_Effect);
+	if (attrList == null)
+		return -1;
+	return PublicDeclIndex(attrList->UniqueAttributeList(), attributeId, m_AttributeDescs.Num());
 }
 
 //----------------------------------------------------------------------------
@@ -465,20 +512,23 @@ bool	FPopcornFXAttributeList::CheckDataIntegrity() const
 	bool	ok = true;
 
 	ok &= PK_VERIFY(m_AttributesRawData.Num() == m_AttributeDescs.Num() * kAttributeSize);
+	ok &= PK_VERIFY(m_SamplerDescs.Num() == m_Samplers.Num());
 	if (m_Owner != null && m_Owner->IsEmitterStarted())
 	{
 		PopcornFX::CParticleEffectInstance	*effectInstance = m_Owner->_GetEffectInstance();
 
 		if (effectInstance->GetAllAttributes() == null)
 			effectInstance->ResetAllAttributes();
-		if (PK_VERIFY(effectInstance != null) && effectInstance->GetAllAttributes() != null)
+
+		const PopcornFX::CParticleAttributeList	*attrList = EffectAttributeList(m_Effect);
+		if (PK_VERIFY(effectInstance != nullptr) && effectInstance->GetAllAttributes() != nullptr && attrList != nullptr)
 		{
 			const PopcornFX::SAttributesContainer	*instanceContainer = effectInstance->GetAllAttributes();
 
-			ok &= PK_VERIFY(instanceContainer->AttributeCount() == m_AttributeDescs.Num());
-			ok &= PK_VERIFY(instanceContainer->SamplerCount() == m_SamplerDescs.Num());
-			ok &= PK_VERIFY(instanceContainer->SamplerCount() == m_Samplers.Num());
-			ok &= PK_VERIFY((instanceContainer->AttributeCount()) * kAttributeSize == m_AttributesRawData.Num());
+			ok &= PK_VERIFY(instanceContainer->AttributeCount() == attrList->UniqueAttributeList().Count());
+			ok &= PK_VERIFY(instanceContainer->SamplerCount() == attrList->UniqueSamplerList().Count());
+			ok &= PK_VERIFY(PublicDeclCount(attrList->UniqueAttributeList()) == m_AttributeDescs.Num());
+			ok &= PK_VERIFY(PublicDeclCount(attrList->UniqueSamplerList()) == m_SamplerDescs.Num());
 		}
 	}
 	return ok;
@@ -519,44 +569,22 @@ bool	FPopcornFXAttributeList::IsUpToDate(UPopcornFXEffect *effect) const
 
 	const CMVAttributes		attrs = attrList.UniqueAttributeList();
 	const CMVSamplers		samplers = attrList.UniqueSamplerList();
-	const int32				attrCount = attrs.Count();
-	const int32				samplerCount = samplers.Count();
-	int32					privateAttrCount = 0;
-	int32					localPrivateAttrCount = 0;
-	int32					privateSamplerCount = 0;
-	int32					localPrivateSamplerCount = 0;
+	const int32				publicAttrCount = PublicDeclCount(attrs);
+	const int32				publicSamplerCount = PublicDeclCount(samplers);
 
-	if (m_AttributeDescs.Num() != attrCount || m_SamplerDescs.Num() != samplerCount || m_Samplers.Num() != samplerCount)
+	if (m_AttributeDescs.Num() != publicAttrCount || m_SamplerDescs.Num() != publicSamplerCount || m_Samplers.Num() != publicSamplerCount)
 		return false;
-	for (int32 attri = 0; attri < attrCount; ++attri)
-	{
-		if (attrs[attri]->IsPrivate())
-			privateAttrCount++;
-	}
 	for (int32 attri = 0; attri < m_AttributeDescs.Num(); ++attri)
 	{
-		if (m_AttributeDescs[attri].m_IsPrivate)
-			localPrivateAttrCount++;
 		if (!m_AttributeDescs[attri].ExactMatch(effect->DefaultAttributeList.m_AttributeDescs[attri]))
 			return false;
 	}
-	if (privateAttrCount != localPrivateAttrCount)
-		return false;
 
-	for (int32 sampleri = 0; sampleri < samplerCount; ++sampleri)
-	{
-		if (samplers[sampleri]->IsPrivate())
-			privateSamplerCount++;
-	}
 	for (int32 sampleri = 0; sampleri < m_SamplerDescs.Num(); ++sampleri)
 	{
-		if (m_SamplerDescs[sampleri].m_IsPrivate)
-			localPrivateSamplerCount++;
 		if (!m_SamplerDescs[sampleri].ExactMatch(effect->DefaultAttributeList.m_SamplerDescs[sampleri]))
 			return false;
 	}
-	if (privateSamplerCount != localPrivateSamplerCount)
-		return false;
 
 	if (effect->IsTheDefaultAttributeList(this))
 	{
@@ -669,8 +697,10 @@ const void	*FPopcornFXAttributeList::GetAttributeDeclaration(UPopcornFXEffect *e
 	const PopcornFX::CParticleAttributeList		*attrList = effect->Effect()->AttributeList().Get();
 	if (!PK_VERIFY(attrList != null))
 		return null;
-	PK_ASSERT(attrList->UniqueAttributeList().Count() == m_AttributeDescs.Num());
-	return attrList->UniqueAttributeList()[attributeId];
+	const int32	declIndex = PublicDeclIndex(attrList->UniqueAttributeList(), attributeId, m_AttributeDescs.Num());
+	if (!PK_VERIFY(declIndex >= 0))
+		return null;
+	return attrList->UniqueAttributeList()[declIndex];
 }
 
 //----------------------------------------------------------------------------
@@ -697,10 +727,10 @@ const void	*FPopcornFXAttributeList::GetParticleSampler(UPopcornFXEffect *effect
 	const PopcornFX::CParticleAttributeList		*attrList = effect->Effect()->AttributeList().Get();
 	if (!PK_VERIFY(attrList != null))
 		return null;
-	PK_ASSERT(attrList->UniqueSamplerList().Count() == m_SamplerDescs.Num());
-	PK_ASSERT(attrList->UniqueSamplerList().Count() == m_Samplers.Num());
-	const PopcornFX::CParticleAttributeSamplerDeclaration	*decl = attrList->UniqueSamplerList()[samplerId];
-	return decl;
+	const int32	declIndex = PublicDeclIndex(attrList->UniqueSamplerList(), samplerId, m_SamplerDescs.Num());
+	if (!PK_VERIFY(declIndex >= 0))
+		return null;
+	return attrList->UniqueSamplerList()[declIndex];
 }
 #endif // WITH_EDITOR
 
@@ -746,30 +776,35 @@ void	FPopcornFXAttributeList::SetupDefault(UPopcornFXEffect *effect, bool force)
 	const int32				attrCount = attrs.Count();
 	const int32				samplerCount = samplers.Count();
 
-	m_AttributeDescs.SetNum(attrCount);
-	for (int32 attri = 0; attri < attrCount; ++attri)
+	m_AttributeDescs.SetNum(PublicDeclCount(attrs));
+	for (int32 attri = 0, publicAttri = 0; attri < attrCount; ++attri)
 	{
-		ResetAttribute(m_AttributeDescs[attri], attrs[attri]);
+		if (attrs[attri]->IsPrivate())
+			continue;
+		ResetAttribute(m_AttributeDescs[publicAttri], attrs[attri]);
 #if WITH_EDITOR
-		if (!m_AttributeDescs[attri].m_AttributeCategoryName.IsEmpty() && !m_AttributeDescs[attri].m_IsPrivate)
+		if (!m_AttributeDescs[publicAttri].m_AttributeCategoryName.IsEmpty())
 		{
-			m_Categories.AddUnique(m_AttributeDescs[attri].m_AttributeCategoryName);
+			m_Categories.AddUnique(m_AttributeDescs[publicAttri].m_AttributeCategoryName);
 		}
 #endif // WITH_EDITOR
+		++publicAttri;
 	}
 
-	m_SamplerDescs.SetNum(samplerCount);
-	m_Samplers.SetNum(samplerCount);
-	for (int32 sampleri = 0; sampleri < samplerCount; ++sampleri)
+	m_SamplerDescs.SetNum(PublicDeclCount(samplers));
+	m_Samplers.SetNum(m_SamplerDescs.Num());
+	for (int32 sampleri = 0, publicSampleri = 0; sampleri < samplerCount; ++sampleri)
 	{
-		ResetAttributeSampler(m_SamplerDescs[sampleri], m_Samplers[sampleri], samplers[sampleri]);
-
+		if (samplers[sampleri]->IsPrivate())
+			continue;
+		ResetAttributeSampler(m_SamplerDescs[publicSampleri], m_Samplers[publicSampleri], samplers[sampleri]);
 #if WITH_EDITOR
-		if (!m_SamplerDescs[sampleri].m_AttributeCategoryName.IsEmpty() && !m_SamplerDescs[sampleri].m_IsPrivate)
+		if (!m_SamplerDescs[publicSampleri].m_AttributeCategoryName.IsEmpty())
 		{
-			m_Categories.AddUnique(m_SamplerDescs[sampleri].m_AttributeCategoryName);
+			m_Categories.AddUnique(m_SamplerDescs[publicSampleri].m_AttributeCategoryName);
 		}
 #endif // WITH_EDITOR
+		++publicSampleri;
 	}
 
 #if WITH_EDITOR
@@ -786,11 +821,20 @@ void	FPopcornFXAttributeList::SetupDefault(UPopcornFXEffect *effect, bool force)
 	const PopcornFX::SAttributesContainer		*defContainer = *(attrList.DefaultAttributes());
 	PK_ASSERT(defContainer != null);
 
-	const uint32	attribBytes = defContainer->Attributes().CoveredBytes();
-	m_AttributesRawData.SetNumUninitialized(attribBytes);
+	m_AttributesRawData.SetNumUninitialized(m_AttributeDescs.Num() * kAttributeSize);
 
-	if (attribBytes > 0 && (oldAttributesCount != attrCount))
-		PopcornFX::Mem::Copy(m_AttributesRawData.GetData(), defContainer->Attributes().Data(), attribBytes);
+	if (m_AttributeDescs.Num() > 0 && oldAttributesCount != (uint32)m_AttributeDescs.Num())
+	{
+		const PopcornFX::TMemoryView<const PopcornFX::SAttributesContainer_SAttrib>	defValues = defContainer->Attributes();
+		PopcornFX::SAttributesContainer_SAttrib										*dstValues = reinterpret_cast<PopcornFX::SAttributesContainer_SAttrib*>(m_AttributesRawData.GetData());
+
+		for (int32 attri = 0, publicAttri = 0; attri < attrCount; ++attri)
+		{
+			if (attrs[attri]->IsPrivate())
+				continue;
+			dstValues[publicAttri++] = defValues[attri];
+		}
+	}
 
 	PK_ASSERT(CheckDataIntegrity());
 }
@@ -888,10 +932,6 @@ bool	FPopcornFXAttributeList::PrepareAttributes(TArray<FPopcornFXAttributeDesc> 
 				}
 #endif
 			}
-			if (attr->m_IsPrivate != refAttr.m_IsPrivate)
-			{
-				attr->m_IsPrivate = refAttr.m_IsPrivate;
-			}
 #if WITH_EDITOR
 			if (attr->m_EnumList != refAttr.m_EnumList)
 			{
@@ -987,11 +1027,6 @@ bool	FPopcornFXAttributeList::PrepareSamplers(TArray<FPopcornFXSamplerDesc> *sam
 				samplersChanged = true;
 				*samplerDesc = refSamplerDesc;
 				*sampler = refSampler;
-			}
-
-			if (samplerDesc->m_IsPrivate != refSamplerDesc.m_IsPrivate)
-			{
-				samplerDesc->m_IsPrivate = refSamplerDesc.m_IsPrivate;
 			}
 
 			PK_ASSERT(samplerDesc->ExactMatch(refSamplerDesc)); // Name, Category and Type must match now
@@ -1221,9 +1256,10 @@ void	FPopcornFXAttributeList::GetAttribute(uint32 attributeId, FPopcornFXAttribu
 	{
 		PopcornFX::CParticleEffectInstance	*effectInstance = m_Owner->_GetEffectInstance();
 
-		if (PK_VERIFY(effectInstance != null))
+		const int32	declIndex = _ResolveAttributeDeclIndex(attributeId);
+		if (PK_VERIFY(effectInstance != null) && PK_VERIFY(declIndex >= 0))
 		{
-			if (PK_VERIFY(effectInstance->GetRawAttribute(attributeId, typeID, &_outAttribute, true)))
+			if (PK_VERIFY(effectInstance->GetRawAttribute(declIndex, typeID, &_outAttribute, true)))
 				return;
 			UE_LOG(LogPopcornFXAttributeList, Warning, TEXT("Couldn't get attribute %s on effect instance %p"), *m_AttributeDescs[attributeId].m_AttributeName, effectInstance);
 		}
@@ -1238,8 +1274,6 @@ void	FPopcornFXAttributeList::SetAttribute(uint32 attributeId, const FPopcornFXA
 #if WITH_EDITOR
 	if (!PK_VERIFY(attributeId < (u32)m_AttributeDescs.Num()))
 		return;
-	if (m_AttributeDescs[attributeId].m_IsPrivate)
-		return;
 	m_RestartEmitter |= fromUI && FPopcornFXPlugin::Get().SettingsEditor()->bRestartEmitterWhenAttributesChanged;
 #else
 	check(attributeId < (u32)m_AttributeDescs.Num());
@@ -1251,9 +1285,10 @@ void	FPopcornFXAttributeList::SetAttribute(uint32 attributeId, const FPopcornFXA
 	{
 		PopcornFX::CParticleEffectInstance	*effectInstance = m_Owner->_GetEffectInstance();
 
-		if (PK_VERIFY(effectInstance != null))
+		const int32	declIndex = _ResolveAttributeDeclIndex(attributeId);
+		if (PK_VERIFY(effectInstance != null) && PK_VERIFY(declIndex >= 0))
 		{
-			if (!PK_VERIFY(effectInstance->SetRawAttribute(attributeId, typeID, &_value, true)))
+			if (!PK_VERIFY(effectInstance->SetRawAttribute(declIndex, typeID, &_value, true)))
 			{
 				UE_LOG(LogPopcornFXAttributeList, Warning, TEXT("Couldn't set attribute %s on effect instance %p"), *m_AttributeDescs[attributeId].m_AttributeName, effectInstance);
 			}
@@ -1399,10 +1434,18 @@ void	FPopcornFXAttributeList::ResetPulsedBoolAttributesIFN()
 	if (!PK_VERIFY(effectInstance != null))
 		return;
 
-	for (int32 i = 0; i < m_AttributeDescs.Num(); i++)
+	const PopcornFX::CParticleAttributeList	*attrList = EffectAttributeList(m_Effect);
+	if (attrList == null)
+		return;
+
+	const CMVAttributes	attrs = attrList->UniqueAttributeList();
+	for (int32 attri = 0, publicAttri = 0; attri < int32(attrs.Count()); ++attri)
 	{
-		const PopcornFX::CParticleAttributeDeclaration	*decl = effectInstance->GetAttributeDecl(i);
-		if (decl != null && decl->OneShotTrigger())
+		const PopcornFX::CParticleAttributeDeclaration	*decl = attrs[attri];
+		if (decl == null || decl->IsPrivate())
+			continue;
+		const int32	i = publicAttri++;
+		if (decl->OneShotTrigger())
 		{
 			const PopcornFX::EBaseTypeID	typeID = PopcornFX::EBaseTypeID(decl->ExportedType());
 			if (PK_VERIFY(PopcornFX::CBaseTypeTraits::Traits(typeID).ScalarType == PopcornFX::BaseType_Bool))	// OneShotTrigger but not a 'bool' type ?
@@ -1410,7 +1453,7 @@ void	FPopcornFXAttributeList::ResetPulsedBoolAttributesIFN()
 				// Do not call 'FPopcornFXAttributeList::SetAttribute()', we don't want the 'RestartEmitter' logic at all here !
 				FPopcornFXAttributeValue						newValue = { 0, 0, 0, 0 };
 				const PopcornFX::SAttributesContainer_SAttrib	&_value = *reinterpret_cast<const PopcornFX::SAttributesContainer_SAttrib*>(&newValue);	// FIXME: We don't actually care about FPopcornFXAttributeValue, add a way to ctor a new SAttrib in one line
-				PK_VERIFY(effectInstance->SetRawAttribute(i, typeID, &_value, true));
+				PK_VERIFY(effectInstance->SetRawAttribute(attri, typeID, &_value, true));
 				AttributeRawDataAttributes(this)[i] = _value;
 			}
 		}
@@ -1442,14 +1485,22 @@ void	FPopcornFXAttributeList::_RefreshAttributes(const UPopcornFXEmitterComponen
 	if (!PK_VERIFY(effectInstance != null))
 		return;
 
-	const u32																attrCount = m_AttributeDescs.Num();
+	const PopcornFX::CParticleAttributeList									*attrList = EffectAttributeList(m_Effect);
+	if (attrList == null)
+		return;
+
+	const CMVAttributes														attrs = attrList->UniqueAttributeList();
 	const PopcornFX::TMemoryView<PopcornFX::SAttributesContainer_SAttrib>	attrValues = AttributeRawDataAttributes(this);
 
-	PK_ASSERT(attrCount == attrValues.Count());
-	for (u32 iAttr = 0; iAttr < attrCount; ++iAttr)
+	PK_ASSERT((u32)m_AttributeDescs.Num() == attrValues.Count());
+
+	for (int32 iAttr = 0, publicAttr = 0; iAttr < int32(attrs.Count()); ++iAttr)
 	{
-		const FPopcornFXAttributeDesc					&attrDesc = m_AttributeDescs[iAttr];
-		const PopcornFX::SAttributesContainer_SAttrib	&value = attrValues[iAttr];
+		if (attrs[iAttr]->IsPrivate())
+			continue;
+		const FPopcornFXAttributeDesc					&attrDesc = m_AttributeDescs[publicAttr];
+		const PopcornFX::SAttributesContainer_SAttrib	&value = attrValues[publicAttr];
+		++publicAttr;
 
 		// First call to effectInstance->SetAttribute will lazy create the SAttributesContainer
 		if (!PK_VERIFY(effectInstance->SetRawAttribute(iAttr, (PopcornFX::EBaseTypeID)attrDesc.AttributeBaseTypeID(), &value, true)))
@@ -1488,22 +1539,29 @@ void	FPopcornFXAttributeList::_RefreshAttributeSamplers(UPopcornFXEmitterCompone
 
 	PK_ASSERT(CheckDataIntegrity());
 
-	if (effectInstance->GetAllAttributes() != null &&
-		!PK_VERIFY(m_SamplerDescs.Num() == effectInstance->GetAllAttributes()->Samplers().Count()
-			&& m_Samplers.Num() == effectInstance->GetAllAttributes()->Samplers().Count()))
-		return;
 	const PopcornFX::PCParticleAttributeList	&attrListPtr = effect->Effect()->AttributeList();
 	if (attrListPtr == null || *(attrListPtr->DefaultAttributes()) == null)
 		return;
+	const CMVSamplers	samplers = attrListPtr->UniqueSamplerList();
+
+	if (effectInstance->GetAllAttributes() != null &&
+		!PK_VERIFY(effectInstance->GetAllAttributes()->Samplers().Count() == samplers.Count()))
+		return;
 	const PopcornFX::SAttributesContainer *defCont = *(attrListPtr->DefaultAttributes());
-	if (!PK_VERIFY(defCont != null && defCont->Samplers().Count() == m_SamplerDescs.Num() && defCont->Samplers().Count() == m_Samplers.Num()))
+	if (!PK_VERIFY(defCont != null && defCont->Samplers().Count() == samplers.Count()))
+		return;
+	if (!PK_VERIFY(PublicDeclCount(samplers) == m_SamplerDescs.Num() && m_Samplers.Num() == m_SamplerDescs.Num()))
 		return;
 
 	bool atLeastOneInvalidSampler = false;
-	for (int32 sampleri = 0; sampleri < m_SamplerDescs.Num(); ++sampleri)
+	for (int32 declIndex = 0, sampleri = -1; declIndex < int32(samplers.Count()); ++declIndex)
 	{
-		PK_ASSERT(attrListPtr->UniqueSamplerList()[sampleri] != null);
-		const PopcornFX::PResourceDescriptor	defaultSampler = attrListPtr->UniqueSamplerList()[sampleri]->AttribSamplerDefaultValue();
+		PK_ASSERT(samplers[declIndex] != null);
+		if (samplers[declIndex]->IsPrivate())
+			continue;
+		++sampleri;
+
+		const PopcornFX::PResourceDescriptor	defaultSampler = samplers[declIndex]->AttribSamplerDefaultValue();
 		if (!PK_VERIFY(defaultSampler != null))
 			continue;
 
@@ -1515,7 +1573,7 @@ void	FPopcornFXAttributeList::_RefreshAttributeSamplers(UPopcornFXEmitterCompone
 			continue;
 		}
 
-		PK_ASSERT(desc.SamplerType() == ResolveAttribSamplerType(attrListPtr->UniqueSamplerList()[sampleri]));
+		PK_ASSERT(desc.SamplerType() == ResolveAttribSamplerType(samplers[declIndex]));
 		FPopcornFXAttributeSampler	*attribSampler = ResolveAttributeSampler(sampleri);
 		if (attribSampler == null ||
 			!PK_VERIFY(desc.SamplerType() == attribSampler->SamplerType()))
