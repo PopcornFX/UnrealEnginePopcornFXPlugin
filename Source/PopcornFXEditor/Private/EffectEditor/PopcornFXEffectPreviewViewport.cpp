@@ -113,6 +113,8 @@ public:
 			m_SkyComponent->SetMaterial(0, instancedSkyMaterial);
 			m_SkyComponent->SetStaticMesh(skySphere);
 			m_SkyComponent->SetCollisionProfileName("NoCollision");
+			m_SkyComponent->CastShadow = false;	// The sky sphere surrounds the scene: with ray traced shadows, it shadows everything from the preview directional light
+			m_SkyComponent->bCastDynamicShadow = false;
 
 			PreviewScene->AddComponent(m_SkyComponent, FTransform(FRotator(0.0f), FVector(0.0f), FVector(2000.0f)));
 		}

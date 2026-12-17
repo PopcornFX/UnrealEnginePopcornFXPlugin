@@ -507,6 +507,9 @@ namespace UnrealBuildTool.Rules
 
 						"TargetPlatform", // Baking
 						"DesktopPlatform", // Profiler HUD ask for a path to save profiler report
+
+						"InterchangeCore", // Mesh import options (default FBX importer)
+						"InterchangeEngine",
 					}
 					);
 			}

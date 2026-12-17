@@ -74,13 +74,21 @@ bool			HelperImportFile(const FString &src, const FString& dst, UClass *uclass)
 		FAssetToolsModule	&assetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
 		TArray<UObject*>	importedObjects = assetToolsModule.Get().ImportAssets(srcFiles, dstDir);
 
-		PK_ASSERT(importedObjects.Num() <= 1);
-		if (importedObjects.Num() == 0 || !PK_VERIFY(importedObjects[0] != null))
+		// Interchange also returns the other assets it created (ie. FBX materials): pick the requested one
+		for (UObject *object : importedObjects)
+		{
+			if (object == null)
+				continue;
+			if (importedObject == null || object->GetName() == dstName)
+				importedObject = object;
+			if (object->GetName() == dstName)
+				break;
+		}
+		if (importedObject == null)
 		{
 			UE_LOG(LogPopcornFXEditorHelpers, Error, TEXT("Could not import '%s' to '%s' in '%s'"), *src, *dstName, *dstDir);
 			return false;
 		}
-		importedObject = importedObjects[0];
 	}
 	else
 	{

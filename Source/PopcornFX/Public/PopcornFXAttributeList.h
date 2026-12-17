@@ -64,8 +64,6 @@ struct POPCORNFX_API FPopcornFXAttributeDesc
 	UPROPERTY(Category = "PopcornFX Attributes", VisibleAnywhere)
 	uint32					m_AttributeType;
 
-	UPROPERTY(Category = "PopcornFX Attributes", VisibleAnywhere)
-	bool					m_IsPrivate;
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(Category = "PopcornFX Attributes", VisibleAnywhere)
 	TEnumAsByte<EPopcornFXAttributeSemantic::Type>	m_AttributeSemantic;
@@ -84,7 +82,6 @@ struct POPCORNFX_API FPopcornFXAttributeDesc
 	:	m_AttributeName()
 	,	m_AttributeCategoryName()
 	,	m_AttributeType(~0U)
-	,	m_IsPrivate(false)
 #if WITH_EDITORONLY_DATA
 	,	m_AttributeSemantic(EPopcornFXAttributeSemantic::AttributeSemantic_None)
 	,	m_AttributeEulerAngles(FVector(0.f, 0.f, 0.f))
@@ -114,12 +111,11 @@ struct POPCORNFX_API FPopcornFXAttributeDesc
 	{
 		return Valid() && m_AttributeName == other.m_AttributeName &&
 			m_AttributeType == other.m_AttributeType &&
-			m_AttributeCategoryName == other.m_AttributeCategoryName &&
 #if WITH_EDITORONLY_DATA
 			m_EnumList == other.m_EnumList &&
 #endif // WITH_EDITORONLY_DATA
-			m_IsPrivate == other.m_IsPrivate;
-		}
+			m_AttributeCategoryName == other.m_AttributeCategoryName;
+	}
 };
 
 /** Basic description of a PopcornFX attribute sampler + Holds the actual sampling data */
@@ -165,15 +161,11 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 	UPROPERTY(Category = "PopcornFX AttributeSampler", EditAnywhere)
 	bool														m_UseSamplerAsset;
 
-	UPROPERTY(Category = "PopcornFX AttributeSampler", VisibleAnywhere)
-	bool														m_IsPrivate;
-
 	FPopcornFXSamplerDesc()
 	:	m_SamplerName()
 	,	m_AttributeCategoryName()
 	,	m_SamplerType(EPopcornFXAttributeSamplerType::None)
 	,	m_UseSamplerAsset(false)
-	,	m_IsPrivate(false)
 	{ }
 
 	FName		SamplerFName() const { return FName(m_SamplerName); }
@@ -198,7 +190,6 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 		m_UseSamplerAsset = other.m_UseSamplerAsset;
 		m_SamplerAsset = other.m_SamplerAsset;
 		m_AttributeCategoryName = other.m_AttributeCategoryName;
-		m_IsPrivate = other.m_IsPrivate;
 	}
 
 	/** Swap description values (ignore the samplers) */
@@ -209,7 +200,6 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 		Swap(m_SamplerType, other.m_SamplerType);
 		Swap(m_UseSamplerAsset, other.m_UseSamplerAsset);
 		Swap(m_SamplerAsset, other.m_SamplerAsset);
-		Swap(m_IsPrivate, other.m_IsPrivate);
 	}
 
 	/** Reset description values (ignore the samplers) */
@@ -220,15 +210,13 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 		m_AttributeCategoryName = FString();
 		m_UseSamplerAsset = false;
 		m_SamplerAsset = nullptr;
-		m_IsPrivate = false;
 	}
 
 	bool		ExactMatch(const FPopcornFXSamplerDesc &other) const
 	{
 		return m_SamplerName == other.m_SamplerName &&
 			m_SamplerType == other.m_SamplerType &&
-			m_AttributeCategoryName == other.m_AttributeCategoryName &&
-			m_IsPrivate == other.m_IsPrivate;
+			m_AttributeCategoryName == other.m_AttributeCategoryName;
 	}
 };
 
@@ -356,6 +344,8 @@ public:
 	void			RestoreAttributesFromCachedRawData(const TArray<uint8> &rawData);
 
 private:
+	int32			_ResolveAttributeDeclIndex(int32 attributeId) const;
+
 	void			_RefreshAttributes(const UPopcornFXEmitterComponent *emitter);
 	// Emitter not const because we update its clickable sprite if any sampler setup is invalid
 	void			_RefreshAttributeSamplers(UPopcornFXEmitterComponent *emitter, bool reload);
