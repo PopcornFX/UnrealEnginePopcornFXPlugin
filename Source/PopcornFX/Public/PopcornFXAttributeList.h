@@ -56,8 +56,6 @@ struct FPopcornFXAttributeDesc
 	UPROPERTY()
 	uint32					m_AttributeType;
 
-	UPROPERTY()
-	bool					m_IsPrivate;
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TEnumAsByte<EPopcornFXAttributeSemantic::Type>	m_AttributeSemantic;
@@ -76,7 +74,6 @@ struct FPopcornFXAttributeDesc
 	:	m_AttributeName()
 	,	m_AttributeCategoryName()
 	,	m_AttributeType(~0U)
-	,	m_IsPrivate(false)
 #if WITH_EDITORONLY_DATA
 	,	m_AttributeSemantic(EPopcornFXAttributeSemantic::AttributeSemantic_None)
 	,	m_AttributeEulerAngles(FVector(0.f, 0.f, 0.f))
@@ -106,11 +103,10 @@ struct FPopcornFXAttributeDesc
 	{
 		return Valid() && m_AttributeName == other.m_AttributeName &&
 			m_AttributeType == other.m_AttributeType &&
-			m_AttributeCategoryName == other.m_AttributeCategoryName &&
 #if WITH_EDITORONLY_DATA
 			m_EnumList == other.m_EnumList &&
 #endif // WITH_EDITORONLY_DATA
-			m_IsPrivate == other.m_IsPrivate;
+			m_AttributeCategoryName == other.m_AttributeCategoryName;
 		}
 };
 
@@ -151,9 +147,6 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 	UPROPERTY(Category = "PopcornFX AttributeSampler", EditAnywhere)
 	bool												m_RestartWhenSamplerChanges = true;
 
-	UPROPERTY()
-	bool					m_IsPrivate;
-
 	bool					m_NeedUpdate;
 
 	FPopcornFXSamplerDesc()
@@ -163,7 +156,6 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 	,	m_AttributeSamplerActor(nullptr)
 	,	m_AttributeSamplerComponentName()
 	,	m_UseExternalSampler(false)
-	,	m_IsPrivate(false)
 	,	m_NeedUpdate(false)
 	{ }
 
@@ -200,8 +192,7 @@ struct POPCORNFX_API FPopcornFXSamplerDesc
 	{
 		return Valid() && m_SamplerName == other.m_SamplerName &&
 			m_SamplerType == other.m_SamplerType &&
-			m_AttributeCategoryName == other.m_AttributeCategoryName &&
-			m_IsPrivate == other.m_IsPrivate;
+			m_AttributeCategoryName == other.m_AttributeCategoryName;
 	}
 };
 
@@ -262,6 +253,8 @@ public:
 	const FPopcornFXAttributeDesc						*GetAttributeDesc(uint32 attributeId) const;
 	const FPopcornFXSamplerDesc							*GetSamplerDesc(uint32 samplerId) const;
 
+	int32												_ResolveSamplerDeclIndex(int32 samplerId) const;
+
 	const void											*GetAttributeDeclaration(UPopcornFXEffect *effect, uint32 attributeId) const;
 #if WITH_EDITOR
 	const void											*GetParticleSampler(UPopcornFXEffect *effect, uint32 samplerId) const;
@@ -300,6 +293,8 @@ public:
 	void			RestoreAttributesFromCachedRawData(const TArray<uint8> &rawData);
 
 private:
+	int32			_ResolveAttributeDeclIndex(int32 attributeId) const;
+
 	void			_RefreshAttributes(const UPopcornFXEmitterComponent *emitter);
 	void			_RefreshAttributeSamplers(UPopcornFXEmitterComponent *emitter, bool reload);
 

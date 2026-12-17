@@ -1128,7 +1128,7 @@ void	FPopcornFXDetailsAttributeList::BuildAttribute(const FPopcornFXAttributeDes
 		return;
 	// Ugly cast, so PopcornFXAttributeList.h is a public header to satisfy UE nativization bugs. To refactor some day
 	const PopcornFX::CParticleAttributeDeclaration	*decl = static_cast<const PopcornFX::CParticleAttributeDeclaration*>(attrList->GetAttributeDeclaration(effect, attri));
-	if (decl == null || decl->IsPrivate())
+	if (decl == null)
 		return;
 
 	const PopcornFX::EBaseTypeID	attributeBaseTypeID = (PopcornFX::EBaseTypeID)desc->AttributeBaseTypeID();
@@ -1355,9 +1355,6 @@ void	FPopcornFXDetailsAttributeList::RebuildAttributes()
 		{
 			const FPopcornFXAttributeDesc	*desc = attrList->GetAttributeDesc(attri);
 			check(desc != null);
-			
-			if (desc->m_IsPrivate)
-				continue;
 
 			if (desc->m_AttributeCategoryName != defAttrList->GetCategoryName(iCategory))
 			{
@@ -1395,7 +1392,7 @@ void	FPopcornFXDetailsAttributeList::RebuildSamplers()
 		{
 			const FPopcornFXSamplerDesc *desc = attrList->GetSamplerDesc(sampleri);
 			check(desc != null);
-			if (desc->m_SamplerType == EPopcornFXAttributeSamplerType::None || desc->m_IsPrivate)
+			if (desc->m_SamplerType == EPopcornFXAttributeSamplerType::None)
 				continue;
 			if (desc->m_AttributeCategoryName != defAttrList->GetCategoryName(iCategory))
 			{

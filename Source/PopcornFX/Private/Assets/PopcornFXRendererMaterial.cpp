@@ -35,6 +35,8 @@
 #	include "Misc/MessageDialog.h"
 #	include "Factories/FbxStaticMeshImportData.h"
 #	include "Factories/ReimportFbxStaticMeshFactory.h"
+#	include "InterchangeAssetImportData.h"
+#	include "InterchangeManager.h"
 #	include "Rendering/SkeletalMeshRenderData.h"
 #endif
 
@@ -72,14 +74,101 @@ namespace
 	bool	_IsVATTextureConfigured(const UTexture2D *texture)
 	{
 		PK_ASSERT(texture != null);
-		return texture->Filter == TF_Nearest; // true if null, ignored
+		// BC6H (Interchange default for EXR) drops alpha: VAT needs it
+		return texture->Filter == TF_Nearest && texture->CompressionSettings != TC_HDR_Compressed;
+	}
+
+	//----------------------------------------------------------------------------
+
+	void	_ConfigureVATTexture(UTexture2D *texture)
+	{
+		PK_ASSERT(texture != null);
+		texture->Modify();
+		texture->Filter = TF_Nearest;
+		if (texture->CompressionSettings == TC_HDR_Compressed)
+			texture->CompressionSettings = TC_HDR;
+		texture->PostEditChange();
 	}
 
 	bool	_IsVATMeshConfigured(const UStaticMesh *staticMesh)
 	{
 		PK_ASSERT(staticMesh != null);
+		// Nanite (Interchange default) breaks the vertex <-> VAT texel mapping
 		return	staticMesh->GetSourceModel(0).BuildSettings.bUseFullPrecisionUVs &&
-				!staticMesh->GetSourceModel(0).BuildSettings.bRemoveDegenerates;
+				!staticMesh->GetSourceModel(0).BuildSettings.bRemoveDegenerates &&
+				!staticMesh->IsNaniteEnabled();
+	}
+
+	//----------------------------------------------------------------------------
+	// Rigid VAT stores per-piece data in vertex colors: reimport the mesh with vertex colors replaced if they were not.
+
+	void	_ReimportVATMeshWithVertexColors(UStaticMesh *staticMesh)
+	{
+		PK_ASSERT(staticMesh != null);
+#if (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
+		UAssetImportData	*importData = staticMesh->GetAssetImportData();
+#else
+		UAssetImportData	*importData = staticMesh->AssetImportData;
+#endif // (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
+		if (UFbxStaticMeshImportData *fbxImportData = Cast<UFbxStaticMeshImportData>(importData))
+		{
+			// Legacy FBX importer ignores vertex colors by default. The info isn't stored in the serialized mesh, force a reimport whenever the effect is reimported.
+			fbxImportData->Modify();
+			fbxImportData->VertexColorImportOption = EVertexColorImportOption::Replace;
+			UReimportFbxStaticMeshFactory	*fbxReimportFactory = NewObject<UReimportFbxStaticMeshFactory>(UReimportFbxStaticMeshFactory::StaticClass());
+			fbxReimportFactory->Reimport(staticMesh);
+		}
+		else if (UInterchangeAssetImportData *interchangeImportData = Cast<UInterchangeAssetImportData>(importData))
+		{
+			// Interchange (UE 5.5+ default FBX importer): replaces vertex colors by default, only reimport if the import pipeline changed that
+			TArray<UObject*>	pipelines = interchangeImportData->GetPipelines();
+			// Pipeline classes are in the Interchange plugin, so UInterchangeGenericAssetsPipeline::CommonMeshesProperties->VertexColorImportOption
+			// isnt available. Acces it through reflection to not depend on it
+			for (UObject *pipeline : pipelines)
+			{
+				const FObjectProperty	*meshesProperty = pipeline != null ? FindFProperty<FObjectProperty>(pipeline->GetClass(), TEXT("CommonMeshesProperties")) : null;
+				UObject					*meshesProperties = meshesProperty != null ? meshesProperty->GetObjectPropertyValue_InContainer(pipeline) : null;
+				const FEnumProperty		*colorProperty = meshesProperties != null ? FindFProperty<FEnumProperty>(meshesProperties->GetClass(), TEXT("VertexColorImportOption")) : null;
+				if (colorProperty == null)
+					continue;
+				void			*colorValue = colorProperty->ContainerPtrToValuePtr<void>(meshesProperties);
+				const int64		replaceValue = colorProperty->GetEnum()->GetValueByName(TEXT("IVCIO_Replace"));
+				if (!PK_VERIFY(replaceValue != INDEX_NONE) ||
+					colorProperty->GetUnderlyingProperty()->GetSignedIntPropertyValue(colorValue) == replaceValue)
+					continue;
+
+				interchangeImportData->Modify();
+				colorProperty->GetUnderlyingProperty()->SetIntPropertyValue(colorValue, replaceValue);
+				interchangeImportData->SetPipelines(pipelines);
+
+				FImportAssetParameters				importParameters;
+				importParameters.ReimportAsset = staticMesh;
+				importParameters.bIsAutomated = true;
+				UE::Interchange::FScopedSourceData	sourceData(interchangeImportData->GetFirstFilename());
+				TArray<UObject*>					reimportedObjects;
+				// Same as UInterchangeManager::ReimportAsset(), not available before UE 5.6
+				if (!UInterchangeManager::GetInterchangeManager().ImportAsset(FString(), sourceData.GetSourceData(), importParameters, reimportedObjects))
+					UE_LOG(LogPopcornFXRendererMaterial, Warning, TEXT("Failed to reimport VAT mesh '%s' with vertex colors"), *staticMesh->GetPathName());
+				break;
+			}
+		}
+	}
+
+	//----------------------------------------------------------------------------
+	// PopcornFX samples alpha remap textures as linear lookups, UE imports them as sRGB color by default
+
+	void	_ConfigureAlphaRemapTextureIFN(UTexture2D *texture)
+	{
+		if (texture == null || !texture->SRGB)
+			return;
+		const FText	title = LOCTEXT("import_alpharemap_texture_title", "PopcornFX: Texture used for alpha remap");
+		const FText	message = FText::Format(LOCTEXT("import_alpharemap_texture_message", "Texture \"{0}\" is used for alpha remap. Do you want to import it using alpha remap compatible settings?\n\n- sRGB: Off\n- Compression: Grayscale"), FText::FromString(texture->GetPathName()));
+		if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) != EAppReturnType::Yes)
+			return;
+		texture->Modify();
+		texture->SRGB = false;
+		texture->CompressionSettings = TC_Grayscale;
+		texture->PostEditChange();
 	}
 
 	void	_SetStaticSwitch(FStaticParameterSet &params, FName name, bool value)
@@ -902,70 +991,61 @@ bool		RM_Setup_Billboard_Default(FPopcornFXSubRendererMaterial& mat, const Popco
 		if (fluidVAT || softVAT || rigidVAT)
 		{
 			const FText	title = LOCTEXT("import_VAT_asset_title", "PopcornFX: Asset used for vertex animation");
+			const FText	textureMessage = LOCTEXT("import_VAT_texture_message", "Texture \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?\n\n- Filter: Nearest\n- Compression: HDR (RGBA16F) instead of HDR Compressed (BC6H)");
 			if (mat.EditablePropertiesDefault.VATTexturePosition != null &&
 				!_IsVATTextureConfigured(mat.EditablePropertiesDefault.VATTexturePosition))
 			{
-				const FText	message = FText::Format(LOCTEXT("import_VAT_asset_message", "Texture \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?"), FText::FromString(mat.EditablePropertiesDefault.VATTexturePosition->GetPathName()));
+				const FText	message = FText::Format(textureMessage, FText::FromString(mat.EditablePropertiesDefault.VATTexturePosition->GetPathName()));
 				if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) == EAppReturnType::Yes)
 				{
-					mat.EditablePropertiesDefault.VATTexturePosition->Modify();
-					mat.EditablePropertiesDefault.VATTexturePosition->Filter = TF_Nearest;
+					_ConfigureVATTexture(mat.EditablePropertiesDefault.VATTexturePosition);
 				}
 			}
 			if (mat.EditablePropertiesDefault.VATTextureNormal != null &&
 				!_IsVATTextureConfigured(mat.EditablePropertiesDefault.VATTextureNormal))
 			{
-				const FText	message = FText::Format(LOCTEXT("import_VAT_asset_message", "Texture \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?"), FText::FromString(mat.EditablePropertiesDefault.VATTextureNormal->GetPathName()));
+				const FText	message = FText::Format(textureMessage, FText::FromString(mat.EditablePropertiesDefault.VATTextureNormal->GetPathName()));
 				if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) == EAppReturnType::Yes)
 				{
-					mat.EditablePropertiesDefault.VATTextureNormal->Modify();
-					mat.EditablePropertiesDefault.VATTextureNormal->Filter = TF_Nearest;
+					_ConfigureVATTexture(mat.EditablePropertiesDefault.VATTextureNormal);
 				}
 			}
 			if (mat.EditablePropertiesDefault.VATTextureColor != null &&
 				!_IsVATTextureConfigured(mat.EditablePropertiesDefault.VATTextureColor))
 			{
-				const FText	message = FText::Format(LOCTEXT("import_VAT_asset_message", "Texture \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?"), FText::FromString(mat.EditablePropertiesDefault.VATTextureColor->GetPathName()));
+				const FText	message = FText::Format(textureMessage, FText::FromString(mat.EditablePropertiesDefault.VATTextureColor->GetPathName()));
 				if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) == EAppReturnType::Yes)
 				{
-					mat.EditablePropertiesDefault.VATTextureColor->Modify();
-					mat.EditablePropertiesDefault.VATTextureColor->Filter = TF_Nearest;
+					_ConfigureVATTexture(mat.EditablePropertiesDefault.VATTextureColor);
 				}
 			}
 			if (mat.EditablePropertiesDefault.VATTextureRotation != null &&
 				!_IsVATTextureConfigured(mat.EditablePropertiesDefault.VATTextureRotation))
 			{
-				const FText	message = FText::Format(LOCTEXT("import_VAT_asset_message", "Texture \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?"), FText::FromString(mat.EditablePropertiesDefault.VATTextureRotation->GetPathName()));
+				const FText	message = FText::Format(textureMessage, FText::FromString(mat.EditablePropertiesDefault.VATTextureRotation->GetPathName()));
 				if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) == EAppReturnType::Yes)
 				{
-					mat.EditablePropertiesDefault.VATTextureRotation->Modify();
-					mat.EditablePropertiesDefault.VATTextureRotation->Filter = TF_Nearest;
+					_ConfigureVATTexture(mat.EditablePropertiesDefault.VATTextureRotation);
 				}
 			}
 			if (mat.EditablePropertiesDefault.StaticMesh != null)
 			{
 				if (rigidVAT)
-				{
-					// The info isn't stored in the serialized mesh, force a reimport whenever the effect is reimported.
-#if (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
-					UFbxStaticMeshImportData	*meshImportData = Cast<UFbxStaticMeshImportData>(mat.EditablePropertiesDefault.StaticMesh->GetAssetImportData());
-#else
-					UFbxStaticMeshImportData *meshImportData = Cast<UFbxStaticMeshImportData>(mat.EditablePropertiesDefault.StaticMesh->AssetImportData);
-#endif // (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
-					meshImportData->Modify();
-					meshImportData->VertexColorImportOption = EVertexColorImportOption::Replace;
-					UReimportFbxStaticMeshFactory*	FbxStaticMeshReimportFactory = NewObject<UReimportFbxStaticMeshFactory>(UReimportFbxStaticMeshFactory::StaticClass());
-					FbxStaticMeshReimportFactory->Reimport(mat.EditablePropertiesDefault.StaticMesh);
-				}
+					_ReimportVATMeshWithVertexColors(mat.EditablePropertiesDefault.StaticMesh);
 				if (mat.EditablePropertiesDefault.StaticMesh != null &&
 					!_IsVATMeshConfigured(mat.EditablePropertiesDefault.StaticMesh))
 				{
-					const FText	message = FText::Format(LOCTEXT("import_VAT_asset_message", "Mesh \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings settings?"), FText::FromString(mat.EditablePropertiesDefault.StaticMesh->GetPathName()));
+					const FText	message = FText::Format(LOCTEXT("import_VAT_mesh_message", "Mesh \"{0}\" is used for vertex animation. Do you want to import it using VAT compatible settings?\n\n- Use Full Precision UVs: On\n- Remove Degenerates: Off\n- Nanite: Off"), FText::FromString(mat.EditablePropertiesDefault.StaticMesh->GetPathName()));
 					if (OpenMessageBox(EAppMsgCategory::Info, EAppMsgType::YesNo, message, title) == EAppReturnType::Yes)
 					{
 						mat.EditablePropertiesDefault.StaticMesh->Modify();
 						mat.EditablePropertiesDefault.StaticMesh->GetSourceModel(0).BuildSettings.bUseFullPrecisionUVs = true;
 						mat.EditablePropertiesDefault.StaticMesh->GetSourceModel(0).BuildSettings.bRemoveDegenerates = false;
+#if (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
+						mat.EditablePropertiesDefault.StaticMesh->GetNaniteSettings().bEnabled = false;
+#else
+						mat.EditablePropertiesDefault.StaticMesh->NaniteSettings.bEnabled = false;
+#endif // (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7) || (ENGINE_MAJOR_VERSION == 6)
 						mat.EditablePropertiesDefault.StaticMesh->Build();
 					}
 				}
@@ -2248,6 +2328,7 @@ bool	UPopcornFXRendererMaterial::_Setup(UPopcornFXEffect *parentEffect, const vo
 
 	for (int32 mati = 0; mati < SubMaterials.Num(); ++mati)
 	{
+		_ConfigureAlphaRemapTextureIFN(SubMaterials[mati].EditablePropertiesDefault.TextureAlphaRemapper);
 		SubMaterials[mati]._ResetDefaultMaterial_NoReload();
 
 		SubMaterials[mati].Renderer = rendererData;

@@ -863,7 +863,9 @@ void	UPopcornFXEmitterComponent::UpdateSamplerObjects(UPopcornFXEffect *effect)
 			}
 		}
 #if WITH_EDITOR
-		Samplers[samplerIdx]->SetupDefaults(Effect, samplerIdx);
+		const int32	samplerDeclIdx = defaultAttrList->_ResolveSamplerDeclIndex(samplerIdx);
+		if (PK_VERIFY(samplerDeclIdx >= 0))
+			Samplers[samplerIdx]->SetupDefaults(Effect, samplerDeclIdx);
 #endif
 	}
 }

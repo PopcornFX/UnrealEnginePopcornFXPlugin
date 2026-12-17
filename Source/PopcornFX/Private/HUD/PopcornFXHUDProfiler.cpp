@@ -194,6 +194,7 @@ void	APopcornFXHUDProfiler::DrawDebugHUD(UCanvas* inCanvas, APlayerController* p
 		break;
 	case	EPopcornFXEffectsProfilerSortMode::InstanceCount:
 		PopcornFX::QuickSort<CEffectTimingsSorter_InstanceCount>(allSceneTimings.Begin(), allSceneTimings.End());
+		break;
 	default:
 		PK_ASSERT_NOT_REACHED();
 		break;

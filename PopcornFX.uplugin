@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 22409,
-	"VersionName": "2.24.9",
+	"Version": 22410,
+	"VersionName": "2.24.10",
 	"FriendlyName": "PopcornFX",
 	"Description": "PopcornFX Realtime Particle Solution integration into Unreal Engine",
 	"Category": "PopcornFX",

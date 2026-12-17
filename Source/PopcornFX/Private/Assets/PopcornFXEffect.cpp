@@ -317,7 +317,9 @@ bool	UPopcornFXEffect::LoadEffect(bool forceImport)
 			}
 		}
 #if WITH_EDITOR
-		DefaultSamplers[samplerIdx]->SetupDefaults(this, samplerIdx, true);
+		const int32	samplerDeclIdx = DefaultAttributeList->_ResolveSamplerDeclIndex(samplerIdx);
+		if (PK_VERIFY(samplerDeclIdx >= 0))
+			DefaultSamplers[samplerIdx]->SetupDefaults(this, samplerDeclIdx, true);
 #endif
 	}
 	return m_Loaded;
